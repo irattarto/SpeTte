@@ -299,9 +299,12 @@ class SettingsDialog(QDialog):
         self.google_key_status.setTextFormat(Qt.TextFormat.PlainText)
         column.addWidget(self.google_key_status)
         layout.addWidget(box)
-        self._refresh_google_key()
+        # The keyring is asked only once Google is chosen: on Linux a locked keyring can hold the window until it is
+        # unlocked, which Whisper users (the default) should never meet.
+        self._google_key_loaded = False
 
     def _refresh_google_key(self, message: str = ""):
+        self._google_key_loaded = True
         usable, why_not = keystore.available()
         self.google_key_edit.setEnabled(usable)
         stored = usable and keystore.has_key()
@@ -381,6 +384,8 @@ class SettingsDialog(QDialog):
         local = self.provider_combo.currentData() == "whisper"
         self.whisper_box.setVisible(local)
         self.google_box.setVisible(not local)
+        if not local and not self._google_key_loaded:
+            self._refresh_google_key()
         self.note.setText(
             "The audio is processed on this computer. The first use of a model downloads it once."
             if local else

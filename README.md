@@ -1,6 +1,6 @@
 # SpeTte
 
-A small speech-to-text program for Windows and Linux. One window with a text box and four buttons:
+A small speech-to-text program for Windows and Linux. One window with a text box and five buttons:
 
 - **Record**: start recording; press again to stop and turn the speech into text. The text is added at the end of the box. The **recording shortcut** (F9 by default) does the same from any program.
 - **Transcribe file**: turns the speech of audio and video files into text, also by dropping files onto the window (see below).
@@ -29,7 +29,7 @@ A small speech-to-text program for Windows and Linux. One window with a text box
 | Model | Whisper model, from Tiny (75 MB) to Large v3 (3 GB). Models download once, on first use or with **Download now**. Small is the minimum for good Hungarian. |
 | Compute device | Automatic (GPU if usable, otherwise CPU), NVIDIA GPU, or CPU. |
 | GPU libraries | Windows with an NVIDIA card: a one-time download of NVIDIA's CUDA libraries (about 1 GB, checksum verified) so the graphics card can be used. |
-| Window and tray | **Minimize to the tray** and **closing keeps SpeTte in the tray** are two separate checkboxes, both on by default. In the tray, the icon is **blue** when idle, **red** while recording, **red and blue blinking** while the speech is turned into text, and **green** for a moment when the text is ready (and copied); click it to show or hide the window, right-click for the menu (show/hide, start/stop recording, settings, quit). |
+| Window and tray | **Minimize to the tray** and **closing keeps SpeTte in the tray** are two separate checkboxes, both on by default. In the tray, the icon is **blue** when idle, **red** while recording, **red and blue blinking** while the speech is turned into text, and **green** for a moment when the text is ready (and copied); click it to show or hide the window, right-click for the menu (show/hide, start/stop recording, transcribe file, settings, quit). |
 | In the background | When SpeTte is hidden in the tray, minimized or not the window in front, a new recording **replaces the previous text** and the result is **copied to the clipboard automatically** (two separate checkboxes, both on by default). Recording while the window is in front works as before: the text is added and nothing is copied until you press Copy. |
 | Recording shortcut | A key or key combination that works **in any program**, even when SpeTte is hidden: for example `F9`, `Ctrl+Alt+R` or just `Ctrl+Shift` (two modifiers pressed together). Click the field and press the keys. Behaviour: **press to start and press again to stop**, or **hold to record and release to stop** (push to talk). A plain letter is refused so you can still type it. |
 

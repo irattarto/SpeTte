@@ -21,6 +21,10 @@ REQUIRED_MODULES = (
 )
 
 
+# audio decoders in the bundled FFmpeg: Jitsi WEBM (Opus), MP4/M4A (AAC), MP3, OGG (Vorbis), FLAC, WAV
+REQUIRED_DECODERS = ("opus", "aac", "mp3", "vorbis", "flac", "pcm_s16le")
+
+
 def run_checks() -> List[Tuple[bool, str]]:
     from spette.resources import resource_path
     results = []
@@ -38,6 +42,22 @@ def run_checks() -> List[Tuple[bool, str]]:
                 results.append((False, f"module {name}: {type(e).__name__}: {e}"))
         except Exception as e:                      # a library that fails to load
             results.append((False, f"module {name}: {type(e).__name__}: {e}"))
+    results.extend(_decoder_checks())
+    return results
+
+
+def _decoder_checks() -> List[Tuple[bool, str]]:
+    try:
+        import av
+    except Exception as e:
+        return [(False, f"audio decoders: {type(e).__name__}: {e}")]
+    results = []
+    for name in REQUIRED_DECODERS:
+        try:
+            av.codec.Codec(name, "r")
+            results.append((True, f"decoder {name}"))
+        except Exception as e:
+            results.append((False, f"decoder {name}: {type(e).__name__}"))
     return results
 
 

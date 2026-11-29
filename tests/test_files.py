@@ -1,5 +1,7 @@
 """Transcribing audio and video files: decoding real files of several formats, the text, the window's queue."""
 
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -276,9 +278,14 @@ def test_dropped_media_files_are_transcribed_and_other_drops_are_left_alone(wind
     from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
     from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 
+    folder = Path(tempfile.gettempdir()) / "rec"                 # a real absolute path on Windows and Linux
+
+    def local(name):
+        return QUrl.fromLocalFile(str(folder / name)).toLocalFile()
+
     def mime(*names):
         data = QMimeData()
-        data.setUrls([QUrl.fromLocalFile(f"C:/rec/{n}") for n in names])
+        data.setUrls([QUrl.fromLocalFile(str(folder / n)) for n in names])
         return data
     viewport = window.text_edit.viewport()
     text_only = mime("notes.txt")                                  # kept: the events do not own their data
@@ -289,7 +296,7 @@ def test_dropped_media_files_are_transcribed_and_other_drops_are_left_alone(wind
     drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, files, Qt.MouseButton.NoButton,
                       Qt.KeyboardModifier.NoModifier, QEvent.Type.Drop)
     assert window.eventFilter(viewport, drop)
-    assert [w.path for w in window.made] == ["C:/rec/meeting.webm"] and window._file_queue == ["C:/rec/talk.mp4"]
+    assert [w.path for w in window.made] == [local("meeting.webm")] and window._file_queue == [local("talk.mp4")]
 
 
 def test_the_timestamp_choice_is_saved(app, settings):
@@ -300,3 +307,35 @@ def test_the_timestamp_choice_is_saved(app, settings):
     dialog.accept()
     settings.load()
     assert settings.stt.file_timestamps is False
+
+
+def test_a_damaged_end_is_reported_not_hidden(app, tmp_path, fake_whisper):
+    from spette.workers import FileTranscriptionWorker
+    path = make_media(tmp_path / "cut.mp3", "libmp3lame", seconds=3.0)
+    data = path.read_bytes()
+    path.write_bytes(data[:len(data) * 2 // 3] + bytes(range(256)) * 40)     # the end replaced by rubbish
+    report = {}
+    samples = local_stt.decode_file(path, report=report)
+    assert len(samples) > 8000                                               # what could be read is kept
+    results, errors = _run(FileTranscriptionWorker(str(path), "en-US"))
+    if report.get("cut"):                                                    # FFmpeg noticed the damage
+        assert "damaged, the rest could not be read" in results[0]
+    else:                                                                    # or skipped the rubbish quietly
+        assert results and errors == []
+
+
+def test_the_heading_warns_about_a_cut_file():
+    assert transcript.heading("a.webm", 65, cut=True) == "--- a.webm (00:01:05; damaged, the rest could not be read) ---"
+
+
+def test_a_second_file_dialog_does_not_open_on_top_of_the_first(window, monkeypatch):
+    from spette import main_window
+    opened = []
+
+    def dialog(*args, **kwargs):
+        opened.append(True)
+        window.choose_files()                          # the tray's Transcribe file... while the dialog is open
+        return [], ""
+    monkeypatch.setattr(main_window.QFileDialog, "getOpenFileNames", dialog)
+    window.choose_files()
+    assert opened == [True] and not window._choosing_files

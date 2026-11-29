@@ -36,6 +36,7 @@ class MainWindow(QMainWindow):
         self._file_worker = None                # an audio or video file being transcribed
         self._file_queue = []                   # further dropped or chosen files, done one after another
         self._file_failures = []                # why files of the current batch could not be transcribed
+        self._choosing_files = False            # the open-file dialog is showing
         self._cuda_worker = None
         self._gpu_download_failed = False
         self._quitting = False
@@ -528,12 +529,19 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------- audio and video files
     def choose_files(self):
         """Pick one or more audio or video files and transcribe them one after another."""
+        if self._choosing_files:                 # asked again from the tray: the dialog is already open
+            self.restore_window()
+            return
         if not self._can_take_files():
             return
         self.restore_window()
-        paths, _ = QFileDialog.getOpenFileNames(self, "Transcribe audio or video files",
-                                                self.settings.last_folder(), transcript.file_filter())
-        if paths:
+        self._choosing_files = True
+        try:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Transcribe audio or video files",
+                                                    self.settings.last_folder(), transcript.file_filter())
+        finally:
+            self._choosing_files = False
+        if paths and not self._quitting:
             import os
             self.settings.set_last_folder(os.path.dirname(paths[0]))
             self.transcribe_files(paths)
@@ -672,11 +680,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.logger.debug(f"GPU library check skipped: {e}")
             return False
+        self._set_busy(True)            # the recording waits for this answer: no new recording meanwhile (shortcut, tray)
         answer = QMessageBox.question(
             self, "Use the graphics card?",
             f"Your {gpu} can transcribe much faster than the processor, but it needs NVIDIA's CUDA libraries "
             "(about 1 GB, downloaded once from PyPI, checksum-verified).\n\nDownload them now?\n\n"
             "Choosing No keeps using the processor and will not ask again.")
+        self._set_busy(False)
+        if self._quitting:              # Quit from the tray while the question was open: start nothing
+            return True
         if answer != QMessageBox.StandardButton.Yes:
             stt.gpu_prompt_declined = True
             self.settings.save()

@@ -1,5 +1,6 @@
 """A button that records a key combination: click it, press the keys, let go."""
 
+import sys
 from typing import Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -30,6 +31,16 @@ def qt_key_name(key: int) -> Optional[str]:
     if Qt.Key.Key_A <= key <= Qt.Key.Key_Z or Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
         return chr(key).lower()
     return None
+
+
+def event_key_name(event) -> Optional[str]:
+    """The key name of a key event, the same way the system-wide listener names it (hotkeys.key_name): on Windows
+    letters and digits come from the key itself, not from what it types (Ctrl+Alt+V types "@" on AltGr layouts)."""
+    if sys.platform == "win32":
+        vk = event.nativeVirtualKey()
+        if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+            return chr(vk).lower()
+    return qt_key_name(event.key())
 
 
 class HotkeyEdit(QPushButton):
@@ -86,7 +97,7 @@ class HotkeyEdit(QPushButton):
         if event.key() == Qt.Key.Key_Escape:
             self._end()
             return
-        name = qt_key_name(event.key())
+        name = event_key_name(event)
         if name is None:
             self._unknown = True
         else:
@@ -101,7 +112,7 @@ class HotkeyEdit(QPushButton):
             return
         if event.isAutoRepeat():
             return
-        name = qt_key_name(event.key())
+        name = event_key_name(event)
         self._held.discard(name)
         if not self._held:
             peak, unknown = self._peak, self._unknown

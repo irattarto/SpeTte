@@ -47,3 +47,9 @@ def test_unexpected_errors_get_a_readable_reason(app, monkeypatch):
 @pytest.mark.parametrize("text,fragment", [("CUDA out of memory", "graphics card"), ("odd", "odd")])
 def test_describe_error(text, fragment):
     assert fragment in describe_error(RuntimeError(text))
+
+
+def test_a_cuda_error_that_mentions_resolve_is_not_called_a_download_problem():
+    assert "graphics card" in describe_error(RuntimeError("CUDA failed: cannot resolve symbol cublasLtCreate"))
+    assert "downloaded" in describe_error(OSError("Failed to resolve 'huggingface.co'"))
+    assert "downloaded" not in describe_error(ValueError("the resolved layout is odd"))

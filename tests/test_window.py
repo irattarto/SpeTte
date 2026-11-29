@@ -483,3 +483,27 @@ def test_nothing_starts_while_settings_are_open_and_quit_keeps_the_shortcut_off(
     monkeypatch.setattr(sd, "SettingsDialog", Dialog)
     window.open_settings()
     assert opened == [True] and started == [] and applied == [] and not window._settings_open
+
+
+def test_no_second_recording_while_the_gpu_question_is_open(app, settings, monkeypatch):
+    from spette import local_stt
+    window = make(app, settings)
+    settings.stt.provider, settings.stt.whisper_device, settings.stt.gpu_prompt_declined = "whisper", "auto", False
+    monkeypatch.setattr(local_stt, "cached_hardware",
+                        lambda: local_stt.Hardware(gpu_name="RTX", vram_mb=8188, libs_missing=True))
+    started = []
+    monkeypatch.setattr(window, "_start_recording", lambda: started.append(True))
+
+    def question(*args, **kwargs):
+        window._on_hotkey("toggle")                  # the shortcut while the question is open
+        window.toggle_recording()                    # the tray's Start recording
+        return main_window.QMessageBox.StandardButton.No
+    monkeypatch.setattr(main_window.QMessageBox, "question", question)
+    assert window._offer_gpu_libraries(FakeAudio()) is False
+    assert started == [] and not window._busy and settings.stt.gpu_prompt_declined
+
+
+def test_an_8_gb_card_is_shown_as_8_gb():
+    from spette import local_stt
+    hw = local_stt.Hardware(gpu_name="RTX 4060", vram_mb=8188, cuda_available=True)
+    assert "(8 GB)" in hw.describe()

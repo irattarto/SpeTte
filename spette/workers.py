@@ -1,6 +1,7 @@
 """Background threads: transcription, model download and the one-time GPU library download."""
 
 import os
+import re
 import time
 
 from typing import Iterable, List
@@ -42,15 +43,21 @@ class _UserMessage(Exception):
     """An error whose text can be shown to the user as is."""
 
 
+# Whole words, and the graphics card first: a CUDA error can say "cannot resolve symbol", which is not a download.
+_GPU_ERROR = re.compile(r"\bcuda|\bcublas|\bcudnn|out of memory")
+_DOWNLOAD_ERROR = re.compile(r"connection|\bresolve\b|failed to resolve|timed out|\boffline\b|huggingface|\bssl\b|"
+                             r"\bproxy\b|getaddrinfo")
+
+
 def describe_error(error: Exception) -> str:
     """A short, actionable reason (the full traceback is in the log file)."""
     text = f"{type(error).__name__}: {error}".strip()
     lowered = text.lower()
-    if any(w in lowered for w in ("connection", "resolve", "timed out", "offline", "huggingface", "ssl", "proxy")):
+    if _GPU_ERROR.search(lowered):
+        return f"the graphics card could not be used ({text[:160]}). Set the compute device to CPU in Settings."
+    if _DOWNLOAD_ERROR.search(lowered):
         return (f"the speech model could not be downloaded ({text[:160]}). Check the internet connection "
                 "(only needed once), or choose Google in Settings.")
-    if any(w in lowered for w in ("cuda", "cublas", "cudnn", "out of memory")):
-        return f"the graphics card could not be used ({text[:160]}). Set the compute device to CPU in Settings."
     return text[:240]
 
 
@@ -152,7 +159,8 @@ class FileTranscriptionWorker(QThread):
         name = os.path.basename(self.path)
         try:
             self.status.emit(f"Reading the sound of {name}...")
-            samples = local_stt.decode_file(self.path, should_stop=self.isInterruptionRequested)
+            report = {}
+            samples = local_stt.decode_file(self.path, should_stop=self.isInterruptionRequested, report=report)
             duration = len(samples) / local_stt.WHISPER_RATE
             if duration < 0.5:
                 raise _UserMessage(f"{name} has no sound to transcribe.")
@@ -174,9 +182,11 @@ class FileTranscriptionWorker(QThread):
             if not text:
                 raise _UserMessage(f"No speech was found in {name}.")
             self.progress.emit(100)
+            cut = bool(report.get('cut'))      # never a silently shorter transcript
             self.status.emit(f"Transcribed {name} on the {'GPU' if used.device == 'cuda' else 'CPU'} "
-                             f"in {transcript.timestamp(elapsed)}.")
-            self.result_ready.emit(transcript.heading(self.path, duration) + "\n" + text)
+                             f"in {transcript.timestamp(elapsed)}."
+                             + (" The end of the file is damaged and could not be read." if cut else ""))
+            self.result_ready.emit(transcript.heading(self.path, duration, cut) + "\n" + text)
         except local_stt.TranscriptionCancelled:
             self.logger.info("File transcription cancelled")
         except local_stt.AudioFileError as e:

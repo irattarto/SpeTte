@@ -75,6 +75,7 @@ def download(progress: Optional[Callable[[str], None]] = None,
     import requests
     say = progress or (lambda _msg: None)
     folder = cuda_dir()
+    _remove_leftovers(folder)
     try:
         for number, package in enumerate(PACKAGES, 1):
             say(f"Looking up {package}...")
@@ -93,6 +94,16 @@ def download(progress: Optional[Callable[[str], None]] = None,
         raise CudaDownloadError("The download finished but the expected CUDA libraries were not found.")
     register()
     say("GPU libraries installed.")
+
+
+def _remove_leftovers(folder: Path) -> None:
+    """A download cut off by a crash or a forced exit leaves a .part file (up to 700 MB) and maybe a .tmp DLL; the
+    `finally` blocks that delete them never ran. They go before a new download starts."""
+    for leftover in list(folder.glob('*.part')) + list(folder.glob('*.tmp')):
+        try:
+            leftover.unlink()
+        except OSError as e:
+            logger.debug(f"Could not delete a leftover download: {type(e).__name__}")
 
 
 def _find_wheel(requests, package: str) -> dict:

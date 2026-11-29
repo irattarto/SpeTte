@@ -5,7 +5,7 @@
 ## [0.6.0-beta.1] - 2026-11-29
 
 ### Added
-- **Transcribe audio and video files**: the 📂 Transcribe file button, the tray menu or dropping files onto the window. MP3, WAV, M4A, OGG, Opus, FLAC and more, and the sound of MP4, WEBM (Jitsi recordings), MKV, MOV and AVI videos. Several files are done one after another, with a progress bar and a Cancel button (it asks first; the recording shortcut never cancels a file). Always local Whisper. The text is added under a line with the file's name and length, with `[00:01:15]` timestamps or as paragraphs (a new Settings checkbox). Files without sound, files that are not audio or video and damaged files are explained in plain words; the log never holds a file's name.
+- **Transcribe audio and video files**: the 📂 Transcribe file button, the tray menu or dropping files onto the window. MP3, WAV, M4A, OGG, Opus, FLAC and more, and the sound of MP4, WEBM (Jitsi recordings), MKV, MOV and AVI videos. Several files are done one after another, with a progress bar and a Cancel button (it asks first; the recording shortcut never cancels a file). Always local Whisper. The text is added under a line with the file's name and length, with `[00:01:15]` timestamps or as paragraphs (a new Settings checkbox). Files without sound, files that are not audio or video and damaged files are explained in plain words; when only the end of a file is damaged, the transcript of the readable part is kept and its heading says so. The log never holds a file's name.
 
 ### Fixed
 - A failed GPU run no longer turns the graphics card off for the whole session when the error was not the card's (for example no internet while a model downloads): the GPU is only given up when the CPU then succeeds. The message no longer blames the CUDA libraries.
@@ -17,6 +17,13 @@
 - While Settings is open, the tray menu can no longer open a second Settings window or start a recording, and Quit from the tray no longer restarts the shortcut listener.
 - Google errors are recognised by whole words, so a message such as "could not generate an accurate result" is no longer reported as "too many requests".
 - The log shows the real length of a recording (it assumed 16 kHz and showed about three times too much).
+- While the "Use the graphics card?" question is open, the shortcut or the tray can no longer start a second recording.
+- The Settings window asks the system keyring only once Google is chosen: a locked keyring on Linux can no longer hold the window for Whisper users.
+- A GPU library download cut off by a crash or a forced exit no longer leaves a file of up to 700 MB in the data folder.
+- The shortcut field in Settings names keys the same way as the system-wide listener, so they agree on AltGr layouts.
+- An 8 GB graphics card is shown as 8 GB (cards report 8188 MB, which was rounded down to 7).
+- A CUDA error that mentions "resolve" is no longer reported as a download problem.
+- `--selfcheck` also checks that the bundled audio decoders (Opus, AAC, MP3, Vorbis, FLAC, WAV) are there.
 
 ### Changed
 - The recording is handed to Whisper in memory instead of through a temporary WAV file, which a crash or a forced exit could leave behind in the temp folder.

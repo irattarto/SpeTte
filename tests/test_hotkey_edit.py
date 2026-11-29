@@ -52,3 +52,16 @@ def test_escape_cancels(app):
     edit.click()
     QTest.keyClick(edit, Qt.Key.Key_Escape)
     assert edit.combo == frozenset({"f9"}) and edit.text() == "F9"
+
+
+def test_the_field_names_keys_like_the_listener_on_altgr_layouts(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtCore import Qt
+    import spette.hotkey_edit as he
+    at_sign = SimpleNamespace(nativeVirtualKey=lambda: 0x56, key=lambda: Qt.Key.Key_At)     # Ctrl+Alt+V -> "@"
+    monkeypatch.setattr(he.sys, "platform", "win32")
+    assert he.event_key_name(at_sign) == "v"
+    ctrl = SimpleNamespace(nativeVirtualKey=lambda: 0x11, key=lambda: Qt.Key.Key_Control)
+    assert he.event_key_name(ctrl) == "ctrl"
+    monkeypatch.setattr(he.sys, "platform", "linux")
+    assert he.event_key_name(at_sign) is None                                                # Qt's own name

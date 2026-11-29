@@ -1,4 +1,3 @@
-import io
 import zipfile
 
 import pytest
@@ -79,3 +78,13 @@ def test_only_flat_dll_names_from_bin_folders_are_extracted(tmp_path):
     assert cuda_libs._extract_dlls(archive, target) == ["cublas64_12.dll"]
     assert sorted(p.name for p in target.iterdir()) == ["cublas64_12.dll"]
     assert not (tmp_path / "evil.dll").exists()
+
+
+def test_leftovers_of_a_cut_off_download_are_removed(data_dir):
+    from spette import cuda_libs
+    folder = cuda_libs.cuda_dir()
+    (folder / "nvidia_cudnn.whl.part").write_bytes(b"x" * 10)
+    (folder / "cudnn64_9.dll.tmp").write_bytes(b"x")
+    (folder / "cublas64_12.dll").write_bytes(b"keep")
+    cuda_libs._remove_leftovers(folder)
+    assert sorted(p.name for p in folder.iterdir()) == ["cublas64_12.dll"]

@@ -47,6 +47,7 @@ def format_transcript(segments: Iterable, timestamps: bool = True) -> str:
     return "\n\n".join(paragraphs)
 
 
-def heading(path, duration: float) -> str:
-    """The line above a file's transcript: its name and length."""
-    return f"--- {Path(str(path)).name} ({timestamp(duration)}) ---"
+def heading(path, duration: float, cut: bool = False) -> str:
+    """The line above a file's transcript: its name and length (and a warning when its end could not be read)."""
+    note = "; damaged, the rest could not be read" if cut else ""
+    return f"--- {Path(str(path)).name} ({timestamp(duration)}{note}) ---"

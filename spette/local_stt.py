@@ -85,7 +85,7 @@ class Hardware:
 
     def describe(self) -> str:
         if self.gpu_name:
-            gpu = f"{self.gpu_name} ({self.vram_mb // 1024 or '?'} GB)"
+            gpu = f"{self.gpu_name} ({round(self.vram_mb / 1024) or '?'} GB)"   # cards report 8188 MB for 8 GB
             if self.cuda_available:
                 return gpu
             reason = "the GPU libraries are not installed yet" if self.libs_missing else "CUDA libraries missing"
@@ -294,12 +294,13 @@ class AudioFileError(Exception):
 
 
 def decode_file(path, should_stop: Optional[Callable[[], bool]] = None,
-                progress: Optional[Callable[[float], None]] = None):
+                progress: Optional[Callable[[float], None]] = None, report: Optional[dict] = None):
     """The sound of an audio or video file as 16 kHz mono float32 (what Whisper takes).
 
     Anything FFmpeg (bundled with PyAV) reads works: MP3, WAV, M4A, OGG, Opus, FLAC, and the sound of MP4, MKV,
     MOV, AVI and WEBM videos (Jitsi saves WEBM and MP4). Only the sound is decoded, never the picture. Raises
-    AudioFileError with a readable reason, or TranscriptionCancelled.
+    AudioFileError with a readable reason, or TranscriptionCancelled. When a damaged file could only be read up
+    to some point, what was read is returned and ``report['cut']`` is set, so the caller can say so.
     """
     import av
     import numpy as np
@@ -331,6 +332,8 @@ def decode_file(path, should_stop: Optional[Callable[[], bool]] = None,
             logger.warning(f"Decoding stopped early: {type(e).__name__}")
             if not chunks:
                 raise AudioFileError("SpeTte cannot read the sound of this file: it seems to be damaged.")
+            if report is not None:
+                report['cut'] = True
         for out in resampler.resample(None):
             chunks.append(out.to_ndarray().reshape(-1))
     if not chunks:

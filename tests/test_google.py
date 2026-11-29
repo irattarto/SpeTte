@@ -131,7 +131,17 @@ def test_dialog_disables_the_key_field_without_a_keyring(app, settings, monkeypa
     from keyring.backends import fail
     monkeypatch.setattr(keyring, "get_keyring", lambda: fail.Keyring())
     dialog = make_dialog(settings)
+    dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("google"))   # the keyring is asked now
     assert not dialog.google_key_edit.isEnabled() and "keyring" in dialog.google_key_status.text()
+
+
+def test_whisper_users_never_wait_for_the_keyring(app, settings, monkeypatch):
+    from spette import keystore
+    asked = []
+    monkeypatch.setattr(keystore, "available", lambda: asked.append(True) or (True, ""))
+    dialog = make_dialog(settings)                                  # Whisper, the default
+    dialog.accept()
+    assert asked == []
 
 
 @pytest.mark.parametrize("text", ["could not generate an accurate result", "error 14003 in a separate module"])
