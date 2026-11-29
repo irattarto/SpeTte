@@ -4,14 +4,14 @@ A small speech-to-text program for Windows and Linux. One window with a text box
 
 - **Record**: start recording; press again to stop and turn the speech into text. The text is added at the end of the box. The **recording shortcut** (F9 by default) does the same from any program.
 - **Clear text**: removes all text. **Ctrl+Z** brings it back.
-- **Copy to clipboard**: copies all text (**Ctrl+Shift+C**).
+- **Copy to clipboard**: copies the selected text, or all text when nothing is selected (**Ctrl+Shift+C**).
 - **Settings**: voice recognition, window and shortcut.
 
 ## Settings
 
 | Setting | What it does |
 |---|---|
-| Recognition | **Local, offline (Whisper)**: runs on your computer, nothing is sent anywhere. **Google**: sends the audio to Google (internet needed, at most 60 s per recording). It uses a free public key shared by all users of the speech library, which Google can limit or switch off at any time; SpeTte then says so and suggests local recognition. Settings can hold a key of your own (optional): it is kept in the system keyring (Windows Credential Manager, the Linux Secret Service), never in the settings file or the log; without a keyring the field is disabled. |
+| Recognition | **Local, offline (Whisper)**: runs on your computer, nothing is sent anywhere. **Google**: sends the audio to Google (internet needed, at most 60 s per recording). It uses a free public key shared by all users of the speech library, which Google can limit or switch off at any time; SpeTte then says so and suggests local recognition. Settings can hold a key of your own (optional, advanced): only a key for Google's Chromium speech service works there, a Google Cloud Speech-to-Text key does not. It is kept in the system keyring (Windows Credential Manager, the Linux Secret Service), never in the settings file or the log; without a keyring the field is disabled. |
 | Language | Hungarian, English (US/UK), German, French, Spanish, Italian, Portuguese (Brazil), Russian, Japanese, Korean, Chinese (Simplified). |
 | Microphone | The system default or a specific input device. |
 | Longest recording | A recording stops by itself after 30 to 480 seconds. |
@@ -38,13 +38,14 @@ On Windows, allow microphone access for desktop apps (Settings > Privacy & secur
 ```
 pip install -r requirements.txt     # Linux needs portaudio19-dev to build PyAudio
 python main.py
+python -m venv .venv                  # a virtual environment for the tests (activate it first)
 pip install -r requirements-dev.txt   # only for the tests
 python -m pytest
 ```
 
 ## Releases and builds
 
-GitHub Actions builds both platforms (`.github/workflows/build.yml`). `SpeTte --selfcheck` checks the bundled files and libraries of a built package (the build runs it). A pre-release is published when a tag `vX.Y.Z-beta.N` is pushed, or when a commit on `main` has `[pre-release vX.Y.Z-beta.N]` in its message. Dependencies are installed from hash-checked lock files (`requirements-windows.lock`, `requirements-linux.lock`), made from `requirements-build.in` with `uv pip compile --generate-hashes --python-platform windows|linux --python-version 3.12`.
+GitHub Actions builds both platforms (`.github/workflows/build.yml`). `SpeTte --selfcheck` checks the bundled files and libraries of a built package (the build runs it). A pre-release is published when a tag `vX.Y.Z-beta.N` is pushed, or when a commit on `main` has `[pre-release vX.Y.Z-beta.N]` in its message. Dependencies are installed from hash-checked lock files (`requirements-windows.lock`, `requirements-linux.lock`), made from `requirements-build.in` with `uv pip compile --generate-hashes --python-platform windows|x86_64-manylinux_2_35 --python-version 3.12` (manylinux 2.35 is the glibc of Ubuntu 22.04, which the Linux build runs on).
 
 ## License
 

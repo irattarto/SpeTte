@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+- A failed GPU run no longer turns the graphics card off for the whole session when the error was not the card's (for example no internet while a model downloads): the GPU is only given up when the CPU then succeeds. The message no longer blames the CUDA libraries.
+- Switching to another model releases the old one first, so two models never share the graphics memory (which could run out and push the transcription onto the CPU).
+- The window no longer freezes when the idle unload comes while a model is downloading: it tries again a minute later.
+- **Download now** only downloads the model; it no longer loads it into the memory or the graphics card and keeps it there.
+- System-wide shortcuts with Ctrl+Alt and a letter now work on keyboard layouts with AltGr (Hungarian, German, ...), where Ctrl+Alt+V types "@".
+- An unplugged microphone stays chosen in Settings as "(not connected)": before, its old number could point at another device, and OK saved that one.
+- While Settings is open, the tray menu can no longer open a second Settings window or start a recording, and Quit from the tray no longer restarts the shortcut listener.
+- Google errors are recognised by whole words, so a message such as "could not generate an accurate result" is no longer reported as "too many requests".
+- The log shows the real length of a recording (it assumed 16 kHz and showed about three times too much).
+
+### Changed
+- The recording is handed to Whisper in memory instead of through a temporary WAV file, which a crash or a forced exit could leave behind in the temp folder.
+- The Google key field says that only a Chromium Speech API key works there, not a Google Cloud key.
+- Linux build: PyQt6 6.11 as on Windows (it was 6.9). Both builds: PyAV 18.1.1, because 18.1.0 was withdrawn from PyPI for a memory corruption bug when decoding audio.
+
 ## [0.5.0] - 2026-10-12
 
 SpeTte is a speech-to-text program only again. Text to speech and the live voice transform were removed; the older history of the project was squashed into one commit.

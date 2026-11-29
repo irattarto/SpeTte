@@ -85,3 +85,19 @@ def test_shortcut_hints_warn_about_push_to_talk_with_modifiers_only(app, setting
     assert "modifier" in dialog.hotkey_hint.text()
     dialog.hotkey_mode_combo.setCurrentIndex(dialog.hotkey_mode_combo.findData(MODE_TOGGLE))
     assert "modifier" not in dialog.hotkey_hint.text()
+
+
+def test_an_unplugged_microphone_stays_chosen(app, settings):
+    settings.stt.device_index, settings.stt.device_name = 1, "USB headset"
+    dialog = SettingsDialog(settings, microphones=["Built-in", "Webcam mic"], detect_hardware=False)
+    assert "USB headset (not connected" in dialog.microphone_combo.currentText()    # not "1: Webcam mic"
+    dialog.accept()
+    assert (settings.stt.device_index, settings.stt.device_name) == (1, "USB headset")
+
+
+def test_a_connected_microphone_is_found_by_its_name(app, settings):
+    settings.stt.device_index, settings.stt.device_name = 0, "USB mic"
+    dialog = SettingsDialog(settings, microphones=["Built-in", "USB mic"], detect_hardware=False)
+    assert dialog.microphone_combo.currentData() == 1 and dialog.microphone_combo.count() == 3
+    dialog.accept()
+    assert (settings.stt.device_index, settings.stt.device_name) == (1, "USB mic")

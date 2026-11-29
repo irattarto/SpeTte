@@ -6,6 +6,7 @@ The model runs on an NVIDIA GPU when one is usable and falls back to the CPU oth
 weak or missing graphics cards only make it slower, never unusable.
 """
 
+import gc
 import os
 import shutil
 import subprocess
@@ -236,16 +237,38 @@ def load_model(plan: Plan, status: Optional[Callable[[str], None]] = None):
                        "this takes a while only the first time after starting the app)...")
             else:
                 status(f"Downloading the {plan.model} model (one time only, up to a few GB)...")
+        if _cache:                  # keep one model in memory: the old one goes first, so that two never share
+            _cache.clear()          # the graphics memory (which can run out and push the run onto the CPU)
+            gc.collect()
         model = WhisperModel(plan.model, device=plan.device, compute_type=plan.compute_type,
                              download_root=str(models_dir()))
-        _cache.clear()  # keep one model in memory
         _cache[key] = model
         return model
 
 
-def clear_cache() -> None:
-    with _cache_lock:
+def download_model(model: str, status: Optional[Callable[[str], None]] = None) -> None:
+    """Download a model's files without loading it: no memory or graphics card is used, and no lock is held, so
+    nothing else waits for a download of several GB."""
+    try:
+        from faster_whisper import download_model as fetch
+    except ImportError as e:
+        raise RuntimeError("faster-whisper is not installed in this build.") from e
+    model = normalize_model_name(model)
+    if status:
+        status(f"Downloading the {model} model (one time only, up to a few GB)...")
+    fetch(model, cache_dir=str(models_dir()))
+
+
+def clear_cache(blocking: bool = True) -> bool:
+    """Forget the loaded model. With ``blocking=False`` it gives up at once (and returns False) while a model is
+    being loaded, so the window never waits for that."""
+    if not _cache_lock.acquire(blocking=blocking):
+        return False
+    try:
         _cache.clear()
+    finally:
+        _cache_lock.release()
+    return True
 
 
 # --- transcription -----------------------------------------------------------
@@ -256,6 +279,7 @@ class Segment:
     text: str
 
 
+WHISPER_RATE = 16000       # Whisper listens at 16 kHz, mono
 NO_SPEECH_LIMIT = 0.6      # Whisper's own estimate that a segment is not speech; above it the text is made up
 
 
@@ -287,26 +311,45 @@ def _decode_audio_compat(path: str):
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
-def transcribe_file(path: str, plan: Plan, language: Optional[str] = 'hu',
+def pcm16_to_whisper(pcm: bytes, rate: int):
+    """Mono 16-bit microphone samples -> 16 kHz mono float32, in memory (the recording never touches the disk)."""
+    import numpy as np
+    samples = np.frombuffer(pcm[:len(pcm) // 2 * 2], dtype=np.int16)
+    if not len(samples):
+        return np.zeros(0, dtype=np.float32)
+    if rate != WHISPER_RATE:
+        import av
+        from av.audio.resampler import AudioResampler
+        frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format='s16', layout='mono')
+        frame.sample_rate = rate
+        resampler = AudioResampler(format='s16', layout='mono', rate=WHISPER_RATE)
+        chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
+        chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+        samples = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
+    return samples.astype(np.float32) / 32768.0
+
+
+def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                     progress: Optional[Callable[[float], None]] = None,
                     status: Optional[Callable[[str], None]] = None,
                     should_stop: Optional[Callable[[], bool]] = None) -> Tuple[List[Segment], Plan]:
-    """Transcribe one audio file. Returns (segments, plan actually used).
+    """Transcribe an audio file (a path) or 16 kHz mono samples (a NumPy array). Returns (segments, plan used).
 
-    A GPU that cannot be used (missing CUDA libraries, out of memory) silently becomes a CPU run;
-    the returned plan tells the caller what happened.
+    A failed GPU run is tried again on the CPU; the returned plan tells the caller what happened. The GPU is
+    only given up for the session when the CPU then succeeds: an error both share (no internet for the model
+    download, a damaged file) is not the graphics card's fault.
     """
     global _cuda_broken
     language = normalize_language(language)
     cpu_plan = Plan(plan.model, 'cpu', 'int8')
     attempts = [plan] if plan.device == 'cpu' else [cpu_plan] if _cuda_broken else [plan, cpu_plan]
-    last_error: Optional[Exception] = None
-    for attempt in attempts:
+    gpu_error: Optional[Exception] = None
+    for number, attempt in enumerate(attempts, 1):
         try:
             model = load_model(attempt, status)
             segments: List[Segment] = []
 
-            audio = [str(path)]
+            audio = [str(path) if isinstance(path, (str, Path)) else path]
 
             def start(vad: bool):
                 def run():
@@ -340,18 +383,21 @@ def transcribe_file(path: str, plan: Plan, language: Optional[str] = 'hu',
                     segments.append(Segment(float(seg.start), float(seg.end), text))
                 if progress:
                     progress(min(float(seg.end) / duration, 1.0))
+            if gpu_error is not None:
+                _cuda_broken = True             # the CPU did what the GPU could not: stop trying the GPU
+                logger.warning(f"The GPU is not used for the rest of this session ({gpu_error})")
             return segments, attempt
         except TranscriptionCancelled:
             raise
         except Exception as e:
-            last_error = e
-            if attempt.device == 'cuda':
-                _cuda_broken = True
-                logger.warning(f"GPU transcription failed ({e}); falling back to the CPU")
+            if attempt.device == 'cuda' and number < len(attempts):
+                gpu_error = e
+                logger.warning(f"GPU transcription failed ({e}); trying the CPU")
                 clear_cache()
                 if status:
-                    status("The GPU could not be used (missing CUDA libraries?). Continuing on the CPU, "
-                           "which is slower.")
+                    status("The GPU run failed. Trying again on the CPU, which is slower...")
                 continue
+            if gpu_error is not None:
+                logger.warning("The CPU failed as well, so the GPU was not the cause; it stays in use")
             raise
-    raise RuntimeError(f"Transcription failed: {last_error}")
+    raise RuntimeError("Transcription failed: nothing to try")

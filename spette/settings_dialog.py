@@ -23,6 +23,11 @@ DEVICE_LABELS = {
     "cuda": "NVIDIA GPU (faster)",
     "cpu": "CPU (works everywhere, slower)",
 }
+MISSING_MICROPHONE = "saved-but-not-connected"    # list entry for a saved microphone that is unplugged now
+GOOGLE_KEY_NOTE = (
+    "Only a key for Google's Chromium speech service works here (the kind the shared key is). A key made in Google "
+    "Cloud for Speech-to-Text does not work with this service and is refused."
+)
 PROVIDER_LABELS = {
     "whisper": "Local, offline (Whisper)",
     "google": "Google cloud (sends the audio to Google)",
@@ -162,6 +167,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.note)
         self._setup_google_box(layout)
 
+
         # --- window and tray
         tray_box = QGroupBox("Window and tray")
         tray_layout = QVBoxLayout(tray_box)
@@ -229,6 +235,11 @@ class SettingsDialog(QDialog):
         found = s.device_index
         if s.device_name and s.device_name in self._mic_names:
             found = self._mic_names.index(s.device_name)       # the name wins: indexes shift
+        elif s.device_name and self._microphones is not None:
+            # unplugged: its old number may belong to another device now, so keep the saved one as it is
+            self.microphone_combo.addItem(f"{s.device_name} (not connected; the default is used meanwhile)",
+                                          MISSING_MICROPHONE)
+            found = MISSING_MICROPHONE
         self.microphone_combo.setCurrentIndex(max(0, self.microphone_combo.findData(found)))
         self.max_spin.setValue(s.max_seconds)
         self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(s.whisper_model)))
@@ -253,13 +264,18 @@ class SettingsDialog(QDialog):
         warning.setWordWrap(True)
         warning.setTextFormat(Qt.TextFormat.PlainText)
         column.addWidget(warning)
+        self.google_key_note = QLabel(GOOGLE_KEY_NOTE)
+        self.google_key_note.setWordWrap(True)
+        self.google_key_note.setTextFormat(Qt.TextFormat.PlainText)
+        column.addWidget(self.google_key_note)
         row = QHBoxLayout()
         self.google_key_edit = QLineEdit()
         self.google_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.google_key_edit.setPlaceholderText("Your own Google API key (optional)")
+        self.google_key_edit.setPlaceholderText("Chromium Speech API key (optional, advanced)")
         self.google_key_edit.setMaxLength(keystore.MAX_LENGTH + 20)
-        self.google_key_edit.setToolTip("Optional. Leave empty to use the shared free key. A key is kept in the "
-                                        "system keyring, never in the settings file or the log.")
+        self.google_key_edit.setToolTip("Optional. Leave empty to use the shared free key. " + GOOGLE_KEY_NOTE
+                                        + " A key is kept in the system keyring, never in the settings file or the "
+                                        "log.")
         row.addWidget(self.google_key_edit, 1)
         self.google_key_remove = QPushButton("Remove key")
         self.google_key_remove.clicked.connect(self._remove_google_key)
@@ -325,10 +341,12 @@ class SettingsDialog(QDialog):
                 return                              # stay open: the key was not stored
             self.google_key_edit.clear()
         s = self.settings.stt
-        (s.provider, s.language, s.device_index, s.max_seconds,
+        (s.provider, s.language, microphone, s.max_seconds,
          s.whisper_model, s.whisper_device) = self.values()
-        names = getattr(self, "_mic_names", [])
-        s.device_name = names[s.device_index] if s.device_index is not None and s.device_index < len(names) else ""
+        if microphone != MISSING_MICROPHONE:                # an unplugged microphone stays chosen as it was
+            names = getattr(self, "_mic_names", [])
+            s.device_index = microphone
+            s.device_name = names[microphone] if microphone is not None and microphone < len(names) else ""
         s.minimize_to_tray = self.minimize_check.isChecked()
         s.close_to_tray = self.close_check.isChecked()
         s.background_replace = self.replace_check.isChecked()

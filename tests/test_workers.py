@@ -4,9 +4,9 @@ from spette import local_stt
 from spette.workers import TranscriptionWorker, describe_error
 
 
-class FakeAudio:
-    def get_wav_data(self):
-        return b"RIFF" + b"\0" * 64000
+def FakeAudio(seconds=1.0, rate=16000):
+    import speech_recognition as sr
+    return sr.AudioData(b"\0\0" * int(rate * seconds), rate, 2)
 
 
 def _run(worker):

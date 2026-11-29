@@ -211,3 +211,12 @@ def test_backend_status_without_a_display(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", fake)
     ok, message = hotkeys.backend_status()
     assert not ok and "Record button still works" in message
+
+
+def test_altgr_layouts_use_the_key_not_the_typed_character(monkeypatch):
+    monkeypatch.setattr(hotkeys.sys, "platform", "win32")
+    assert key_name(Key(char="@", vk=0x56)) == "v"            # Hungarian: Ctrl+Alt+V types "@"
+    assert key_name(Key(char="'", vk=0x31)) == "1"
+    assert key_name(Key(char="ö", vk=0xC0)) == "ö"            # not a letter key we know: the character stays
+    monkeypatch.setattr(hotkeys.sys, "platform", "linux")
+    assert key_name(Key(char="@", vk=0x40)) == "@"            # X11 key codes are characters already

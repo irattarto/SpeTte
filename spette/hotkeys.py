@@ -208,16 +208,15 @@ def key_name(key) -> Optional[str]:
     name = getattr(key, "name", None)
     if name:
         return _MODIFIER_ALIASES.get(name, name)
+    vk = getattr(key, "vk", None)
+    if sys.platform == "win32" and isinstance(vk, int) and (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A):
+        # the key itself, not what it types: on AltGr layouts (Hungarian, German...) Ctrl+Alt+V types "@"
+        return chr(vk).lower()
     char = getattr(key, "char", None)
     if char and len(char) == 1 and char.isprintable() and not char.isspace():
         return char.lower()
-    vk = getattr(key, "vk", None)
-    if isinstance(vk, int):          # Ctrl+letter can arrive as a control character: use the key code
-        if sys.platform == "win32":
-            if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
-                return chr(vk).lower()
-        elif 0x20 < vk < 0x7F:
-            return chr(vk).lower()
+    if isinstance(vk, int) and sys.platform != "win32" and 0x20 < vk < 0x7F:
+        return chr(vk).lower()       # Ctrl+letter can arrive as a control character: use the key code
     return None
 
 

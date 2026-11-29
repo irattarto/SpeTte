@@ -1,7 +1,5 @@
 """Background threads: transcription, model download and the one-time GPU library download."""
 
-import os
-import tempfile
 import time
 
 from typing import Iterable, List
@@ -104,20 +102,19 @@ class TranscriptionWorker(QThread):
             raise _UserMessage(google_stt.explain_request_error(e, key))
 
     def _whisper(self) -> str:
-        """Local, offline transcription (GPU when usable, otherwise CPU)."""
+        """Local, offline transcription (GPU when usable, otherwise CPU). The recording stays in memory: no
+        temporary file that a crash or a forced exit could leave behind."""
         from spette import local_stt
-        wav_data = self.audio_data.get_wav_data()
-        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as temp_file:
-            temp_file.write(wav_data)
-            temp_path = temp_file.name
         try:
+            samples = local_stt.pcm16_to_whisper(self.audio_data.get_raw_data(convert_width=2),
+                                                 self.audio_data.sample_rate)
             plan = local_stt.resolve_plan(self.whisper_model, self.whisper_device)
             self.status.emit(f"Transcribing locally with {plan.describe()}...")
             started = time.monotonic()
             self.logger.info(f"Local transcription started: plan={plan.model}/{plan.device}/{plan.compute_type}, "
-                             f"{len(wav_data) // 32000} s of audio")
+                             f"{len(samples) / local_stt.WHISPER_RATE:.1f} s of audio")
             segments, used = local_stt.transcribe_file(
-                temp_path, plan, language=self.language, status=self.status.emit,
+                samples, plan, language=self.language, status=self.status.emit,
                 should_stop=self.isInterruptionRequested)
             elapsed = time.monotonic() - started
             self.logger.info(f"Local transcription finished in {elapsed:.1f} s on {used.device}")
@@ -128,11 +125,6 @@ class TranscriptionWorker(QThread):
             return " ".join(seg.text for seg in segments).strip()
         except RuntimeError as e:
             raise _UserMessage(str(e))
-        finally:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
 
 
 class CudaDownloadWorker(QThread):
@@ -160,7 +152,8 @@ class CudaDownloadWorker(QThread):
 
 
 class ModelDownloadWorker(QThread):
-    """Downloads (or loads) a Whisper model so the first recording does not have to wait for it."""
+    """Downloads a Whisper model's files so the first recording does not have to wait for them. The model is not
+    loaded: a download ahead of time takes no memory and no graphics card."""
 
     status = pyqtSignal(str)
     done = pyqtSignal()
@@ -176,7 +169,7 @@ class ModelDownloadWorker(QThread):
         from spette import local_stt
         try:
             plan = local_stt.resolve_plan(self.model, self.device)
-            local_stt.load_model(plan, self.status.emit)
+            local_stt.download_model(plan.model, self.status.emit)
             self.done.emit()
         except Exception as e:
             self.logger.error(f"Model download failed: {e}", exc_info=True)

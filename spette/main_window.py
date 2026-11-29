@@ -39,6 +39,8 @@ class MainWindow(QMainWindow):
         self._tray_hint_shown = False
         self._tray_available = QSystemTrayIcon.isSystemTrayAvailable()
         self.idle_unload_ms = 5 * 60 * 1000     # free the graphics memory this long after the last use
+        self.idle_retry_ms = 60 * 1000          # a model was being loaded at that moment: try again this much later
+        self._settings_open = False             # the tray menu still works while the modal dialog is open
         self._icon_idle = resources.icon("app_icon.png")
         self._icon_recording = resources.icon("icon_recording.png")
         self._tray_idle = resources.icon("tray_idle.png")
@@ -121,11 +123,11 @@ class MainWindow(QMainWindow):
         self.tray_show_action.triggered.connect(self.toggle_window)
         self.tray_record_action = QAction("Start recording", self)
         self.tray_record_action.triggered.connect(self.toggle_recording)
-        settings_action = QAction("Settings...", self)
-        settings_action.triggered.connect(lambda: self.open_settings())
+        self.tray_settings_action = QAction("Settings...", self)
+        self.tray_settings_action.triggered.connect(lambda: self.open_settings())
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(self.quit_app)
-        for action in (self.tray_show_action, self.tray_record_action, settings_action):
+        for action in (self.tray_show_action, self.tray_record_action, self.tray_settings_action):
             menu.addAction(action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -152,13 +154,17 @@ class MainWindow(QMainWindow):
             self.logger.debug(f"Hardware prefetch skipped: {e}")
 
     def _unload_whisper(self):
+        """The model leaves the memory (and the graphics card) when idle. While a model is being loaded the lock is
+        busy, possibly for minutes: the window does not wait for it and tries again later."""
         from spette import local_stt
-        local_stt.clear_cache()                 # the model leaves the memory (and the graphics card) when idle
+        if not local_stt.clear_cache(blocking=False):
+            self._whisper_idle.start(self.idle_retry_ms)
 
     def _refresh_tray_menu(self):
         self.tray_show_action.setText("Hide SpeTte" if self.isVisible() and not self.isMinimized() else "Show SpeTte")
         self.tray_record_action.setText("Stop recording" if self._recording else "Start recording")
-        self.tray_record_action.setEnabled(self._recording or not self._busy)
+        self.tray_record_action.setEnabled((self._recording or not self._busy) and not self._settings_open)
+        self.tray_settings_action.setEnabled(not self._settings_open)
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -263,7 +269,7 @@ class MainWindow(QMainWindow):
         if action == "toggle":
             self.toggle_recording()
         elif action == "start":
-            if not self._recording and not self._busy:
+            if not self._recording and not self._busy and not self._settings_open:
                 self._start_recording()
         elif action == "stop":
             if self._recording:
@@ -318,21 +324,29 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------- settings
     def open_settings(self, tab: Optional[int] = None):
+        if self._settings_open:                  # asked again from the tray: the dialog is already there
+            self.restore_window()
+            return
         if self._recording or self._busy:
             self.statusBar().showMessage("Finish the current recording first.", 3000)
             return
         from spette.settings_dialog import SettingsDialog
         self.restore_window()
         self.hotkey.stop()                       # no recording while the keys are being chosen
-        dialog = SettingsDialog(self.settings, self)
-        if tab is not None:
-            dialog.tabs.setCurrentIndex(tab)
-        dialog.exec()
-        self.apply_settings()
+        self._settings_open = True
+        try:
+            dialog = SettingsDialog(self.settings, self)
+            if tab is not None:
+                dialog.tabs.setCurrentIndex(tab)
+            dialog.exec()
+        finally:
+            self._settings_open = False
+        if not self._quitting:                   # Quit from the tray while the dialog was open: stay stopped
+            self.apply_settings()
 
     # -------------------------------------------------------- recording
     def toggle_recording(self):
-        if self._busy:
+        if self._busy or self._settings_open:    # no recording while the settings are half changed
             return
         if self._recording:
             self._stop_recording()

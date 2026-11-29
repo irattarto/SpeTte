@@ -352,10 +352,10 @@ def test_tray_appearing_later_is_picked_up(app, settings, monkeypatch):
 def test_whisper_unloads_when_idle(app, settings, monkeypatch):
     from spette import local_stt
     cleared = []
-    monkeypatch.setattr(local_stt, "clear_cache", lambda: cleared.append(True))
+    monkeypatch.setattr(local_stt, "clear_cache", lambda blocking=True: cleared.append(blocking) or True)
     window = make(app, settings)
     window._unload_whisper()
-    assert len(cleared) == 1
+    assert cleared == [False] and not window._whisper_idle.isActive()   # never waits on the GUI thread
     worker = object.__new__(type("W", (), {"deleteLater": lambda self: None}))
     window._transcription_worker = worker
     window._on_transcription_finished(worker)
@@ -448,3 +448,38 @@ def test_a_microphone_that_stopped_early_is_mentioned_with_the_result(app, setti
     window._recording_cut = False
     window._on_transcription_ready("more text")
     assert "microphone" not in window.statusBar().currentMessage()
+
+
+def test_idle_unload_tries_again_while_a_model_is_loading(app, settings, monkeypatch):
+    from spette import local_stt
+    monkeypatch.setattr(local_stt, "clear_cache", lambda blocking=True: False)       # the lock is busy
+    window = make(app, settings)
+    window._unload_whisper()
+    assert window._whisper_idle.isActive() and window._whisper_idle.interval() == window.idle_retry_ms
+
+
+def test_nothing_starts_while_settings_are_open_and_quit_keeps_the_shortcut_off(app, settings, monkeypatch):
+    window = make(app, settings)
+    started, applied, opened = [], [], []
+    monkeypatch.setattr(window, "_start_recording", lambda: started.append(True))
+    monkeypatch.setattr(window, "apply_settings", lambda: applied.append(True))
+
+    class Dialog:
+        def __init__(self, *args, **kwargs):
+            from PyQt6.QtWidgets import QTabWidget
+            opened.append(True)
+            self.tabs = QTabWidget()
+
+        def exec(self):
+            window.open_settings()                        # the tray's Settings... again
+            window.toggle_recording()                     # the tray's Start recording
+            window._on_hotkey("start")
+            window._refresh_tray_menu()
+            assert not window.tray_record_action.isEnabled() and not window.tray_settings_action.isEnabled()
+            window._quitting = True                       # the tray's Quit
+            return 0
+
+    import spette.settings_dialog as sd
+    monkeypatch.setattr(sd, "SettingsDialog", Dialog)
+    window.open_settings()
+    assert opened == [True] and started == [] and applied == [] and not window._settings_open

@@ -4,6 +4,7 @@ Without a key of its own, the SpeechRecognition library uses a shared public key
 off at any time, and everybody using it shares its limit, so failures are explained in plain words.
 """
 
+import re
 from typing import Optional
 
 SHARED_KEY_WARNING = (
@@ -14,6 +15,12 @@ SHARED_KEY_WARNING = (
 USE_WHISPER = "Choose local recognition (Whisper) in Settings to work without it."
 
 
+# Whole words and whole numbers only: a loose "rate" would match "accurate", a loose "400" would match "14003".
+_UNREACHABLE = re.compile(r"connection failed|timed out|name or service|getaddrinfo")
+_TOO_MANY = re.compile(r"too many requests|\b429\b|\bquota\b|\brate[ -]?limit")
+_REFUSED = re.compile(r"\bforbidden\b|\bunauthori[sz]ed\b|bad request|\b40[013]\b|\binvalid\b")
+
+
 def explain_request_error(error: BaseException, key: str = "") -> str:
     """What a failed request means for the user. The key is never part of the text."""
     text = str(error)
@@ -21,14 +28,15 @@ def explain_request_error(error: BaseException, key: str = "") -> str:
         text = text.replace(key, "***")
     lowered = text.lower()
     own = bool(key)
-    if "connection failed" in lowered or "timed out" in lowered or "name or service" in lowered:
+    if _UNREACHABLE.search(lowered):
         return "Google could not be reached. Check the internet connection, or " + USE_WHISPER[0].lower() + USE_WHISPER[1:]
-    if any(w in lowered for w in ("too many requests", "429", "quota", "rate")):
+    if _TOO_MANY.search(lowered):
         return ("Google says too many requests were made" + (" with your key" if own else " with the shared free key")
                 + ". Try again later. " + USE_WHISPER)
-    if any(w in lowered for w in ("forbidden", "403", "unauthorized", "401", "bad request", "400", "invalid")):
+    if _REFUSED.search(lowered):
         if own:
-            return "Google refused the key you entered in Settings. Check it or remove it. " + USE_WHISPER
+            return ("Google refused the key you entered in Settings. Only a Chromium Speech API key works here, not "
+                    "a Google Cloud key. Check it or remove it. " + USE_WHISPER)
         return ("Google refused the shared free key: it is probably blocked or switched off. " + USE_WHISPER)
     return f"Google recognition failed ({text[:120]}). " + USE_WHISPER
 

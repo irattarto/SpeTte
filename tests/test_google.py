@@ -132,3 +132,19 @@ def test_dialog_disables_the_key_field_without_a_keyring(app, settings, monkeypa
     monkeypatch.setattr(keyring, "get_keyring", lambda: fail.Keyring())
     dialog = make_dialog(settings)
     assert not dialog.google_key_edit.isEnabled() and "keyring" in dialog.google_key_status.text()
+
+
+@pytest.mark.parametrize("text", ["could not generate an accurate result", "error 14003 in a separate module"])
+def test_words_that_only_contain_an_error_word_are_not_mistaken_for_it(text):
+    message = google_stt.explain_request_error(RuntimeError(text))
+    assert "too many requests" not in message and "refused" not in message and "failed (" in message
+
+
+def test_a_refused_own_key_explains_which_key_works():
+    message = google_stt.explain_request_error(RuntimeError("recognition request failed: Forbidden"), KEY)
+    assert "Chromium" in message and "Google Cloud" in message
+
+
+def test_the_key_field_says_which_google_key_works(app, settings):
+    dialog = make_dialog(settings)
+    assert "Chromium" in dialog.google_key_edit.placeholderText() and "Google Cloud" in dialog.google_key_note.text()
