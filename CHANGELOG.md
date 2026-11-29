@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0-beta.5] - 2026-11-29
+
 ### Fixed
 - **A cancelled or failed file job no longer loses everything**: the parts already finished (every 15 minutes of the file) are kept, saved and added to the window, with "cancelled at …" or "stopped by an error at …, the rest is not transcribed" in the heading.
 - **Saving a transcript can no longer freeze the window**: it happens in the transcription's own thread (a slow or unreachable network folder used to hold the window), and before the text is handed over, so it is on disk whatever happens next.
