@@ -183,11 +183,13 @@ class FileTranscriptionWorker(QThread):
             self.error.emit(f"{name}: {e}")
         except _UserMessage as e:
             self.error.emit(str(e))
-        except RuntimeError as e:
-            self.error.emit(str(e))
         except Exception as e:
-            self.logger.error(f"File transcription failed: {e}", exc_info=True)
-            self.error.emit(f"Transcription of {name} failed: {describe_error(e)}")
+            # the error text can hold the file's path: the log gets only its kind and where it happened
+            import traceback
+            where = "".join(traceback.format_tb(e.__traceback__)[-3:])
+            self.logger.error(f"File transcription failed: {type(e).__name__}\n{where}")
+            reason = str(e)[:240] if isinstance(e, RuntimeError) else describe_error(e)
+            self.error.emit(f"{name}: transcription failed: {reason}")
 
 
 class CudaDownloadWorker(QThread):

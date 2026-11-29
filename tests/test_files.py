@@ -238,6 +238,34 @@ def test_cancel_asks_first_and_drops_the_queue(window, monkeypatch):
     assert len(window.made) == 1 and not window._busy and "cancelled" in window.statusBar().currentMessage()
 
 
+def test_cancel_still_works_when_the_next_file_started_during_the_question(window, monkeypatch):
+    from spette import main_window
+
+    def answer(*args, **kwargs):
+        window.made[0].finish("--- a.mp3 ---\ntext")    # meanwhile the first file ends and the second starts
+        return main_window.QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(main_window.QMessageBox, "question", answer)
+    window.transcribe_files(["a.mp3", "b.mp3", "c.mp3"])
+    window.toggle_recording()
+    assert window.made[1].interrupted and window._file_queue == []      # b is cancelled, c never starts
+    window.made[1].finish()
+    assert len(window.made) == 2 and not window._busy
+
+
+def test_unexpected_errors_name_the_file_and_keep_the_path_out_of_the_log(app, tmp_path, monkeypatch, caplog):
+    from spette.workers import FileTranscriptionWorker
+    secret = tmp_path / "Secret Meeting.wav"
+    make_media(secret)
+    monkeypatch.setattr(local_stt, "resolve_plan", lambda model, device: local_stt.Plan("small", "cpu", "int8"))
+
+    def boom(*args, **kwargs):
+        raise PermissionError(f"[Errno 13] Permission denied: '{secret}'")
+    monkeypatch.setattr(local_stt, "transcribe_file", boom)
+    results, errors = _run(FileTranscriptionWorker(str(secret), "en-US"))
+    assert results == [] and errors[0].startswith("Secret Meeting.wav: transcription failed")
+    assert "Secret Meeting" not in caplog.text and "PermissionError" in caplog.text
+
+
 def test_no_files_during_a_recording(window):
     window._recording = True
     window.transcribe_files(["a.mp3"])

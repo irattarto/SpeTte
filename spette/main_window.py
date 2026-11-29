@@ -583,13 +583,13 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message + (f" ({waiting} more waiting)" if waiting else ""))
 
     def cancel_files(self):
-        worker = self._file_worker
-        if worker is None:
+        if self._file_worker is None:
             return
         answer = QMessageBox.question(self, "Cancel the transcription?",
                                       "Stop transcribing the file" + (" and the queued ones" if self._file_queue
                                                                       else "") + "? Its text so far is not kept.")
-        if answer != QMessageBox.StandardButton.Yes or self._file_worker is not worker:
+        worker = self._file_worker                  # the next file may have started while the question was open
+        if answer != QMessageBox.StandardButton.Yes or worker is None:
             return
         self._file_queue.clear()
         worker.requestInterruption()
