@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0-beta.3] - 2026-11-29
+
 ### Added
 - **Build attestations**: every release file comes with a signed record that it was built by this repository's GitHub workflow from a given commit (`gh attestation verify <file> --repo irattarto/SpeTte`). The files are not code-signed yet.
 
