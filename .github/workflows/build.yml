@@ -67,6 +67,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write   # attaches the files to the release (release assets do not count against the artifact quota)
+      id-token: write       # build attestations: proves the files were built here, from this commit
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -202,6 +204,15 @@ jobs:
           Start-Sleep -Seconds 2
           Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           Write-Host "The update waited for SpeTte to quit, installed over it and started it again."
+      # A signed record that these exact files were built by this workflow from this commit. Anyone can check a
+      # download with: gh attestation verify <file> --repo irattarto/SpeTte  (runs on test builds too, so a
+      # release never meets this step for the first time)
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            SpeTte-Setup-x64.exe
+            SpeTte-windows-x64.zip
       # Release builds go straight to the release; other runs only check that everything builds
       - name: Attach the files to the release
         if: needs.plan.outputs.publish == 'true'
@@ -231,6 +242,8 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      id-token: write       # build attestations (see the Windows job)
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -269,6 +282,12 @@ jobs:
         run: |
           packaging/linux/build_appimage.sh
           tar czf SpeTte-linux-x64.tar.gz -C dist spette
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            SpeTte-x86_64.AppImage
+            SpeTte-linux-x64.tar.gz
       # Release builds go straight to the release; other runs only check that everything builds
       - name: Attach the files to the release
         if: needs.plan.outputs.publish == 'true'

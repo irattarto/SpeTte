@@ -29,7 +29,7 @@ A new version is offered in a question with its release notes: **Update now**, *
 - **Installed with the Windows installer** or **an AppImage**: Update now downloads the new version, checks its size and SHA-256 checksum against what GitHub states for the file, and asks before it restarts SpeTte to install it; the text in the window is kept across the restart. The installer runs silently once SpeTte has quit (no administrator rights); an AppImage file is replaced, so its folder must be writable.
 - **Portable folders** (the Windows zip, the Linux tar.gz) and the source code cannot replace themselves while they run: Update now opens the download page.
 
-Downloads come only from this repository's GitHub releases; anything else, or a file whose checksum does not match, is refused. The release files are not code-signed.
+Downloads come only from this repository's GitHub releases; anything else, or a file whose checksum does not match, is refused. The release files are not code-signed yet, but every file has a GitHub build attestation: a signed record that it was built by this repository's workflow from a given commit. Check a download with `gh attestation verify <file> --repo irattarto/SpeTte`.
 
 ## Settings
 
