@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0-beta.1] - 2026-11-29
+
 ### Added
 - **Transcribe audio and video files**: the 📂 Transcribe file button, the tray menu or dropping files onto the window. MP3, WAV, M4A, OGG, Opus, FLAC and more, and the sound of MP4, WEBM (Jitsi recordings), MKV, MOV and AVI videos. Several files are done one after another, with a progress bar and a Cancel button (it asks first; the recording shortcut never cancels a file). Always local Whisper. The text is added under a line with the file's name and length, with `[00:01:15]` timestamps or as paragraphs (a new Settings checkbox). Files without sound, files that are not audio or video and damaged files are explained in plain words; the log never holds a file's name.
 
