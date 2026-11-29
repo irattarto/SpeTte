@@ -37,6 +37,8 @@ class MainWindow(QMainWindow):
         self._file_queue = []                   # further dropped or chosen files, done one after another
         self._file_failures = []                # why files of the current batch could not be transcribed
         self._choosing_files = False            # the open-file dialog is showing
+        self._file_text_in_window = False       # a file transcript was added (dictation then never replaces it)
+        self._overwrite_warned = False          # the one-time note about that was shown for this document
         self._cuda_worker = None
         self._gpu_download_failed = False
         self._quitting = False
@@ -105,6 +107,12 @@ class MainWindow(QMainWindow):
         self.file_button.clicked.connect(self.choose_files)
         row.addWidget(self.file_button)
 
+        self.folder_button = QPushButton("📁")
+        self.folder_button.setToolTip("Open the folder where file transcripts are saved (Settings can change it)")
+        self.folder_button.setAccessibleName("Open the transcripts folder")
+        self.folder_button.clicked.connect(self.open_transcripts_folder)
+        row.addWidget(self.folder_button)
+
         self.clear_button = QPushButton("Clear text")
         self.clear_button.setToolTip("Remove all text (Ctrl+Z brings it back)")
         self.clear_button.clicked.connect(self.clear_text)
@@ -123,6 +131,7 @@ class MainWindow(QMainWindow):
 
         self.text_edit = QPlainTextEdit()
         self.text_edit.setPlaceholderText("The recognised text appears here. You can also type or edit it.")
+        self.text_edit.textChanged.connect(self._on_text_changed)
         layout.addWidget(self.text_edit, 1)
         self.setCentralWidget(central)
 
@@ -148,12 +157,14 @@ class MainWindow(QMainWindow):
         self.tray_record_action.triggered.connect(self.toggle_recording)
         self.tray_file_action = QAction("Transcribe file...", self)
         self.tray_file_action.triggered.connect(self.choose_files)
+        self.tray_folder_action = QAction("Open saved transcripts", self)
+        self.tray_folder_action.triggered.connect(self.open_transcripts_folder)
         self.tray_settings_action = QAction("Settings...", self)
         self.tray_settings_action.triggered.connect(lambda: self.open_settings())
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(self.quit_app)
         for action in (self.tray_show_action, self.tray_record_action, self.tray_file_action,
-                       self.tray_settings_action):
+                       self.tray_folder_action, self.tray_settings_action):
             menu.addAction(action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -362,9 +373,41 @@ class MainWindow(QMainWindow):
         cursor = self.text_edit.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         existing = self.text_edit.toPlainText()
+        cursor.beginEditBlock()                               # one Ctrl+Z takes the whole recording away
         if existing and not existing.endswith("\n"):
             cursor.insertText("\n")
         cursor.insertText(text + "\n")
+        cursor.endEditBlock()
+        self.text_edit.setTextCursor(cursor)
+        self.text_edit.ensureCursorVisible()
+
+    def insert_text(self, text: str):
+        """Put a recording's text where the cursor is, like typing: selected text is replaced (Ctrl+Z brings it
+        back), spaces are added where words would touch. With the cursor at the very end (where it is after a
+        file transcript, or by default) each recording goes on a new line, as before. A whole selected text that
+        holds a file transcript is never replaced: the recording goes after it."""
+        cursor = self.text_edit.textCursor()
+        document = self.text_edit.document()
+        last = document.characterCount() - 1                  # the position after the last character
+        if cursor.hasSelection():
+            whole = cursor.selectionStart() == 0 and cursor.selectionEnd() >= last
+            if whole and self.holds_file_transcript():
+                cursor.clearSelection()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+        if not cursor.hasSelection() and cursor.position() >= last:   # at the end: a new line, as before
+            self.text_edit.setTextCursor(cursor)
+            self.append_text(text)
+            return
+        cursor.beginEditBlock()                               # replacing a selection: one Ctrl+Z restores it
+        if cursor.hasSelection():
+            cursor.removeSelectedText()
+        position = cursor.position()
+        before = document.characterAt(position - 1) if position > 0 else ""
+        after = document.characterAt(position) if position < document.characterCount() - 1 else ""
+        space_before = bool(before) and not before.isspace() and before not in "([{\"'„« "
+        space_after = bool(after) and not after.isspace() and after not in ".,;:!?)]}\"'» "
+        cursor.insertText((" " if space_before else "") + text + (" " if space_after else ""))
+        cursor.endEditBlock()
         self.text_edit.setTextCursor(cursor)
         self.text_edit.ensureCursorVisible()
 
@@ -383,7 +426,7 @@ class MainWindow(QMainWindow):
         self._refresh_state()
         found = None
         try:
-            dialog = SettingsDialog(self.settings, self)
+            dialog = SettingsDialog(self.settings, self, file_transcript_open=self.holds_file_transcript())
             if tab is not None:
                 dialog.tabs.setCurrentIndex(tab)
             if dialog.exec():
@@ -516,21 +559,39 @@ class MainWindow(QMainWindow):
             return
         stt = self.settings.stt
         background = self._background_recording
-        if background and stt.background_replace:
+        kept = ""
+        if background and stt.background_replace and self.holds_file_transcript():
+            # a file transcript (maybe hours of work) is never replaced by a dictation: inserted into it instead
+            self.insert_text(text)
+            if not self._overwrite_warned:          # said once per document (until the window is emptied)
+                self._overwrite_warned = True
+                kept = (" The window holds a file transcript, so the recording was inserted at the cursor instead "
+                        "of replacing the text.")
+        elif background and stt.background_replace:
             self.replace_text(text)
         else:
-            self.append_text(text)
+            self.insert_text(text)
         copied = background and stt.background_copy
         if copied:
             QGuiApplication.clipboard().setText(text)
-        note = " The microphone stopped early: the end may be missing." if self._recording_cut else ""
+        note = (" The microphone stopped early: the end may be missing." if self._recording_cut else "") + kept
         self.statusBar().showMessage("✅ Done." + (" Copied to the clipboard." if copied else "") + note,
-                                     8000 if note else 5000)
+                                     10000 if note else 5000)
         self._flash_done(bool(copied))             # green for a moment, whether the window is in front or not
         if not self.isVisible() and self._tray_available:
             note = "Copied to the clipboard." if copied else "Open SpeTte to copy it."
-            self.tray.showMessage(APP_NAME, f"Text added ({len(text)} characters). {note}",
-                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.tray.showMessage(APP_NAME, f"Text added ({len(text)} characters). {note}" + kept,
+                                  QSystemTrayIcon.MessageIcon.Information, 6000 if kept else 4000)
+
+    def holds_file_transcript(self) -> bool:
+        """The window holds a file transcript: one was added (until the window is emptied), or its heading is in
+        the text (also after Clear text and Ctrl+Z)."""
+        return self._file_text_in_window or transcript.holds_transcript(self.text_edit.toPlainText())
+
+    def _on_text_changed(self):
+        if self.text_edit.document().isEmpty():     # a new document: protection and its one-time note start over
+            self._file_text_in_window = False
+            self._overwrite_warned = False
 
     def _on_transcription_finished(self, worker):
         if self._transcription_worker is worker:
@@ -588,7 +649,7 @@ class MainWindow(QMainWindow):
                                          stt.file_timestamps)
         worker.status.connect(self._on_file_status)
         worker.progress.connect(self.progress_bar.setValue)
-        worker.result_ready.connect(self._on_file_ready)
+        worker.result_ready.connect(lambda text, source=path: self._on_file_ready(text, source))
         worker.error.connect(self._on_file_error)
         worker.finished.connect(lambda w=worker: self._on_file_finished(w))
         self._file_worker = worker
@@ -619,12 +680,45 @@ class MainWindow(QMainWindow):
         self.record_button.setText("⏳ Cancelling...")
         self.statusBar().showMessage("Cancelling...")
 
-    def _on_file_ready(self, text: str):
+    def _on_file_ready(self, text: str, source: str = ""):
         self.append_text(text)
+        self._file_text_in_window = True            # from now on a dictation never replaces the window's text
+        saved = self._save_file_transcript(text, source)
         self._flash_done(False)
         if not self.isVisible() and self._tray_available:
-            self.tray.showMessage(APP_NAME, "A file's transcript was added. Open SpeTte to see it.",
-                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.tray.showMessage(APP_NAME, "A file's transcript was added" + (" and saved" if saved else "")
+                                  + ". Open SpeTte to see it.", QSystemTrayIcon.MessageIcon.Information, 4000)
+
+    def _save_file_transcript(self, text: str, source: str) -> bool:
+        """Every file transcript also goes into a .txt file at once, so it is never lost with the window's text."""
+        from spette.settings import transcript_folder
+        stt = self.settings.stt
+        if not stt.save_transcripts:
+            return False
+        try:
+            path = transcript.save(text, source or "recording", transcript_folder(stt))
+        except OSError as e:
+            self.logger.warning(f"A transcript could not be saved: {type(e).__name__}")
+            self.statusBar().showMessage(f"⚠ The transcript is in the window but could not be saved to the folder "
+                                         f"({type(e).__name__}). Copy it, or choose another folder in Settings.",
+                                         15000)
+            return False
+        self.statusBar().showMessage(f"✅ Transcript saved as {path.name} (📁 opens the folder).", 8000)
+        return True
+
+    def open_transcripts_folder(self):
+        from pathlib import Path
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from spette.settings import transcript_folder
+        folder = Path(transcript_folder(self.settings.stt))
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self.statusBar().showMessage(f"❌ The transcripts folder cannot be created ({type(e).__name__}). Choose "
+                                         "another one in Settings.", 10000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_file_error(self, message: str):
         self._file_failures.append(message)

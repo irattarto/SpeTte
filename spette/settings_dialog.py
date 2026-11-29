@@ -36,6 +36,11 @@ PROVIDER_LABELS = {
 }
 
 
+def _default_folder() -> str:
+    import spette.settings                     # looked up each time (tests redirect it)
+    return spette.settings.default_transcript_folder()
+
+
 def microphone_names() -> Optional[List[str]]:
     """Names of the input devices, or None when microphone support is missing."""
     try:
@@ -49,7 +54,8 @@ def microphone_names() -> Optional[List[str]]:
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None, microphones: Optional[List[str]] = None,
                  detect_hardware: bool = True, tray_available: Optional[bool] = None,
-                 hotkey_status: Optional[Tuple[bool, str]] = None):
+                 hotkey_status: Optional[Tuple[bool, str]] = None, file_transcript_open: bool = False):
+        self._file_transcript_open = file_transcript_open      # the main window holds a file transcript now
         super().__init__(parent)
         self.settings = settings
         self._tray_available = QSystemTrayIcon.isSystemTrayAvailable() if tray_available is None else tray_available
@@ -182,6 +188,22 @@ class SettingsDialog(QDialog):
         self.file_language_combo.addItem("The language above, as for recordings", "same")
         language_row.addWidget(self.file_language_combo, 1)
         files_layout.addLayout(language_row)
+        self.save_transcripts_check = QCheckBox("Save every file transcript as a text file at once")
+        files_layout.addWidget(self.save_transcripts_check)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(QLabel("Folder:"))
+        self.transcript_folder_edit = QLineEdit()
+        self.transcript_folder_edit.setReadOnly(True)
+        folder_row.addWidget(self.transcript_folder_edit, 1)
+        choose = QPushButton("Choose...")
+        choose.clicked.connect(self._choose_transcript_folder)
+        folder_row.addWidget(choose)
+        self.transcript_folder_default = QPushButton("Default")
+        self.transcript_folder_default.setToolTip(f"Use {_default_folder()}")
+        self.transcript_folder_default.clicked.connect(self._default_transcript_folder)
+        folder_row.addWidget(self.transcript_folder_default)
+        files_layout.addLayout(folder_row)
+        self.save_transcripts_check.toggled.connect(self.transcript_folder_edit.setEnabled)
         files_note = QLabel("Files are always transcribed on this computer with Whisper (Google accepts at most a "
                             "minute), with the model and compute device chosen for local recognition. Detecting "
                             "the language listens to the first 30 seconds of speech. Use 📂 Transcribe file or drop "
@@ -212,6 +234,14 @@ class SettingsDialog(QDialog):
         self.replace_check = QCheckBox("Each new recording replaces the previous text")
         self.copy_check = QCheckBox("Copy the recognised text to the clipboard automatically")
         background_layout.addWidget(self.replace_check)
+        self.replace_note = QLabel(
+            ("⚠ The window holds a file transcript now, so recordings go to the cursor and do not replace it "
+             "(until the window is emptied). " if self._file_transcript_open else "")
+            + "A transcript of an audio or video file is never replaced: while one is in the window, new recordings "
+              "go to the cursor (at the end unless you clicked elsewhere), whatever this option says.")
+        self.replace_note.setWordWrap(True)
+        self.replace_note.setTextFormat(Qt.TextFormat.PlainText)
+        background_layout.addWidget(self.replace_note)
         background_layout.addWidget(self.copy_check)
         window_layout.addWidget(background_box)
 
@@ -273,6 +303,10 @@ class SettingsDialog(QDialog):
         self.copy_check.setChecked(s.background_copy)
         self.file_timestamps_check.setChecked(s.file_timestamps)
         self.file_language_combo.setCurrentIndex(max(0, self.file_language_combo.findData(s.file_language)))
+        self.save_transcripts_check.setChecked(s.save_transcripts)
+        self.transcript_folder_edit.setEnabled(s.save_transcripts)
+        self._transcript_folder = s.transcript_folder
+        self.transcript_folder_edit.setText(s.transcript_folder or _default_folder())
         self.update_check_box.setChecked(s.update_check)
         self.update_channel_combo.setCurrentIndex(max(0, self.update_channel_combo.findData(s.update_channel)))
         self.hotkey_check.setChecked(s.hotkey_enabled)
@@ -347,6 +381,18 @@ class SettingsDialog(QDialog):
         column.addWidget(self.update_status)
         layout.addWidget(box)
         self.update_found = None            # a release found with Check now; the main window offers it after OK
+
+    def _choose_transcript_folder(self):
+        from PyQt6.QtWidgets import QFileDialog
+        folder = QFileDialog.getExistingDirectory(self, "Folder for saved transcripts",
+                                                  self.transcript_folder_edit.text())
+        if folder:
+            self._transcript_folder = folder
+            self.transcript_folder_edit.setText(folder)
+
+    def _default_transcript_folder(self):
+        self._transcript_folder = ""
+        self.transcript_folder_edit.setText(_default_folder())
 
     def _check_updates_now(self):
         worker = UpdateCheckWorker(self.update_channel_combo.currentData() or "stable", "", self)
@@ -437,6 +483,8 @@ class SettingsDialog(QDialog):
         s.background_copy = self.copy_check.isChecked()
         s.file_timestamps = self.file_timestamps_check.isChecked()
         s.file_language = self.file_language_combo.currentData() or "auto"
+        s.save_transcripts = self.save_transcripts_check.isChecked()
+        s.transcript_folder = self._transcript_folder
         if self.update_check_box.isChecked() != s.update_check:
             s.update_asked = True                       # chosen here: the first-start question is not needed
         s.update_check = self.update_check_box.isChecked()

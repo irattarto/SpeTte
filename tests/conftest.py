@@ -7,8 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
-    """Keep models and logs out of the real profile."""
+    """Keep models, logs and saved transcripts out of the real profile (never the real Documents folder)."""
     monkeypatch.setenv("SPETTE_DATA_DIR", str(tmp_path / "data"))
+    import spette.settings
+    monkeypatch.setattr(spette.settings, "default_transcript_folder", lambda: str(tmp_path / "transcripts"))
     return tmp_path / "data"
 
 

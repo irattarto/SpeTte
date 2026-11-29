@@ -173,7 +173,7 @@ def test_word_timing_gives_each_line_the_time_of_its_first_word(monkeypatch):
     class Timed(FakeModel):
         def transcribe(self, audio, **kwargs):
             seen["word_timestamps"] = kwargs.get("word_timestamps")
-            words = [SimpleNamespace(start=2.4, end=2.9), SimpleNamespace(start=3.0, end=3.6)]
+            words = [SimpleNamespace(word=" hello", start=2.4, end=2.9), SimpleNamespace(word=" there", start=3.0, end=3.6)]
             segment = SimpleNamespace(start=1.0, end=4.0, text="hello there", no_speech_prob=0.0, words=words)
             return iter([segment]), SimpleNamespace(duration=5)
     _models(monkeypatch, {"cpu": Timed()})

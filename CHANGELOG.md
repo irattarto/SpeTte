@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **File transcripts are saved at once** as text files (`<file name> - transcript <date> <time>.txt`, never overwriting one) in `Documents\SpeTte transcripts`. The new **📁** button next to Transcribe file and the tray menu open the folder; Settings can choose another folder or switch saving off.
+
+### Changed
+- **A recording goes where the cursor is**, like typing: click into the text and dictate there; selected text is replaced by the recording. With the cursor at the end (where it is after a file transcript, or by default) each recording starts a new line, as before. Each recording is one Ctrl+Z step (before, a recording on a new line took two).
+
+### Fixed
+- **A recording no longer overwrites a file transcript.** With "each new recording replaces the previous text" on, a recording made while SpeTte was in the background replaced the whole window, file transcript included. While the window holds a file transcript, recordings now go to the cursor instead, whatever the setting says (selecting the whole transcript does not let one replace it either); SpeTte says so the first time per document, and Settings explains it under that option (and warns while a transcript is in the window). Clear text starts a new document; Ctrl+Z after it brings the protection back with the transcript.
+- **Words split between two lines** ("nehézség" / "Gek" for "nehézségek") and **sentences cut into several lines**: Whisper decoded a file in 30-second windows one after another, and a window could end inside a word. Files are now cut at the pauses of the speech first (faster-whisper's batched mode), and the lines are rebuilt from the words: one line per sentence, timed by its first word, a piece of a word joined to the word it continues, dates such as "2024. november 29." kept together, and long sentences cut at commas. Measured on test recordings with short pauses: lines starting in the middle of a sentence went from 17 of 18 to none, and the file was transcribed faster (7.1 s instead of 8.9 s for 91 s of speech).
+
 ## [0.6.0-beta.3] - 2026-11-29
 
 ### Added

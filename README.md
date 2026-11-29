@@ -2,7 +2,7 @@
 
 A small speech-to-text program for Windows and Linux. One window with a text box and five buttons:
 
-- **Record**: start recording; press again to stop and turn the speech into text. The text is added at the end of the box. The **recording shortcut** (F9 by default) does the same from any program.
+- **Record**: start recording; press again to stop and turn the speech into text. The text goes where the cursor is, like typing (selected text is replaced; Ctrl+Z undoes a recording in one step); with the cursor at the end, each recording starts a new line. The **recording shortcut** (F9 by default) does the same from any program.
 - **Transcribe file**: turns the speech of audio and video files into text, also by dropping files onto the window (see below).
 - **Clear text**: removes all text. **Ctrl+Z** brings it back.
 - **Copy to clipboard**: copies the selected text, or all text when nothing is selected (**Ctrl+Shift+C**).
@@ -16,7 +16,9 @@ A small speech-to-text program for Windows and Linux. One window with a text box
 - Files are always transcribed locally with Whisper (Google accepts at most a minute), with the model and compute device of local recognition. Nothing is sent anywhere.
 - Long files are read and transcribed in pieces of about 15 minutes, each ending at a quiet moment, so a file of ten hours needs no more memory than one of fifteen minutes (about 100 MB for the sound, plus the model). Timecodes run on across the pieces; with timestamps on they come from the words themselves, within about a second.
 - **Language of files** (Settings): by default Whisper detects it from the first 30 seconds of speech, so a meeting in another language is written in that language. It can also use the language chosen for recordings.
-- The text is added to the box under a line with the file's name and length. With **timestamps** (Settings, on by default) every line starts with its time, such as `[00:01:15]`; without them the text comes in paragraphs, a new one after a pause.
+- The text is added to the box under a line with the file's name and length. With **timestamps** (Settings, on by default) there is one line per sentence, starting with its time, such as `[00:01:15]` (very long sentences get new lines at commas); without them the text comes in paragraphs, a new one after a pause. The speech is cut at its pauses before Whisper hears it, so no word is split between two lines.
+- **Every transcript is also saved at once** as a text file (`<file name> - transcript <date> <time>.txt`, an existing file is never overwritten) in `Documents\SpeTte transcripts`; **📁** next to Transcribe file (or the tray menu) opens the folder. Settings can choose another folder or switch saving off.
+- **A file transcript is never overwritten by a recording**: while one is in the window, a new recording is inserted at the cursor (at the end unless you clicked elsewhere), even when "each new recording replaces the previous text" is on. SpeTte says so the first time; once the window is emptied, recordings replace the text again as set.
 - Speakers are not told apart.
 - A long recording takes a while on the CPU, more with a bigger model; an NVIDIA graphics card is much faster.
 
@@ -43,7 +45,7 @@ Downloads come only from this repository's GitHub releases; anything else, or a 
 | Compute device | Automatic (GPU if usable, otherwise CPU), NVIDIA GPU, or CPU. |
 | GPU libraries | Windows with an NVIDIA card: a one-time download of NVIDIA's CUDA libraries (about 1 GB, checksum verified) so the graphics card can be used. |
 | Window and tray | **Minimize to the tray** and **closing keeps SpeTte in the tray** are two separate checkboxes, both on by default. In the tray, the icon is **blue** when idle, **red** while recording, **red and blue blinking** while the speech is turned into text, and **green** for a moment when the text is ready (and copied); click it to show or hide the window, right-click for the menu (show/hide, start/stop recording, transcribe file, settings, quit). The **Updates** group on this tab is described above. |
-| In the background | When SpeTte is hidden in the tray, minimized or not the window in front, a new recording **replaces the previous text** and the result is **copied to the clipboard automatically** (two separate checkboxes, both on by default). Recording while the window is in front works as before: the text is added and nothing is copied until you press Copy. |
+| In the background | When SpeTte is hidden in the tray, minimized or not the window in front, a new recording **replaces the previous text** and the result is **copied to the clipboard automatically** (two separate checkboxes, both on by default). A transcript of an audio or video file is never replaced: while one is in the window, recordings go to the cursor instead. Recording while the window is in front works as before: the text goes to the cursor and nothing is copied until you press Copy. |
 | Recording shortcut | A key or key combination that works **in any program**, even when SpeTte is hidden: for example `F9`, `Ctrl+Alt+R` or just `Ctrl+Shift` (two modifiers pressed together). Click the field and press the keys. Behaviour: **press to start and press again to stop**, or **hold to record and release to stop** (push to talk). A plain letter is refused so you can still type it. |
 
 The shortcut uses [pynput](https://pypi.org/project/pynput/): it works on Windows and on Linux under X11 (and XWayland). On a native Wayland window Linux does not let programs listen to the keyboard, so the shortcut may not react there; the Record button always works. Some desktops (for example GNOME without a tray extension) have no system tray; then the tray options have no effect and closing really quits.

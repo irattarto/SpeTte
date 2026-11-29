@@ -277,9 +277,11 @@ class Segment:
     start: float
     end: float
     text: str
+    words: tuple = ()      # ((text as Whisper wrote it, leading space included, start, end), ...) with word timing
 
 
 WHISPER_RATE = 16000       # Whisper listens at 16 kHz, mono
+BATCH_SIZE = {'cuda': 8, 'cpu': 4}     # windows decoded together in the batched mode (files)
 NO_SPEECH_LIMIT = 0.6      # Whisper's own estimate that a segment is not speech; above it the text is made up
 
 
@@ -448,7 +450,8 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                     progress: Optional[Callable[[float], None]] = None,
                     status: Optional[Callable[[str], None]] = None,
                     should_stop: Optional[Callable[[], bool]] = None,
-                    report: Optional[dict] = None, word_timing: bool = False) -> Tuple[List[Segment], Plan]:
+                    report: Optional[dict] = None, word_timing: bool = False,
+                    batched: bool = False) -> Tuple[List[Segment], Plan]:
     """Transcribe an audio file (a path) or 16 kHz mono samples (a NumPy array). Returns (segments, plan used).
     ``report['language']`` gets the language Whisper used (the detected one when ``language`` is None).
 
@@ -470,6 +473,15 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
 
             def start(vad: bool):
                 def run():
+                    if batched and vad:
+                        # the speech is cut into windows at its pauses first, so that no window ends inside a
+                        # word (one-window-after-another decoding can split "nehézségek" into "nehézség" + "Gek")
+                        from faster_whisper import BatchedInferencePipeline
+                        # (its own pause settings: a 160 ms pause is enough for a cut; 500 ms would leave
+                        # long stretches without any, and those are then cut hard at 30 s)
+                        return BatchedInferencePipeline(model=model).transcribe(
+                            audio[0], language=language, beam_size=5, vad_filter=True,
+                            word_timestamps=word_timing, batch_size=BATCH_SIZE.get(attempt.device, 4))
                     return model.transcribe(
                         audio[0], language=language, beam_size=5, vad_filter=vad,
                         vad_parameters={'min_silence_duration_ms': 500} if vad else None,
@@ -500,9 +512,10 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                 if text and is_probably_noise(seg):
                     logger.info("Dropped a segment that is probably not speech")
                 elif text:
-                    words = getattr(seg, 'words', None) if word_timing else None
+                    words = (getattr(seg, 'words', None) or []) if word_timing else []
                     begin, end = (words[0].start, words[-1].end) if words else (seg.start, seg.end)
-                    segments.append(Segment(float(begin), float(end), text))
+                    segments.append(Segment(float(begin), float(end), text,
+                                            tuple((str(w.word), float(w.start), float(w.end)) for w in words)))
                 if progress:
                     progress(min(float(seg.end) / duration, 1.0))
             if gpu_error is not None:

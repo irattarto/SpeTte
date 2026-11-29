@@ -40,6 +40,8 @@ class SttSettings:
     background_copy: bool = True        # recorded while SpeTte is in the background: copy the result to the clipboard
     file_timestamps: bool = True        # transcribed files: "[00:01:15] text" lines instead of plain paragraphs
     file_language: str = "auto"         # transcribed files: "auto" (Whisper detects it) or "same" (as recordings)
+    save_transcripts: bool = True       # every file transcript is also saved as a .txt file
+    transcript_folder: str = ""         # where; "" = Documents/SpeTte transcripts
     update_asked: bool = False          # the one-time question "look for updates on GitHub?" has been answered
     update_check: bool = False          # look for a new version on GitHub at start and once a day (asks first)
     update_channel: str = "stable"      # stable: final releases only; beta: pre-releases too
@@ -48,6 +50,18 @@ class SttSettings:
     def recording_limit(self) -> int:
         """Seconds after which a recording stops by itself (Google cannot take more than a minute)."""
         return min(self.max_seconds, GOOGLE_MAX_SECONDS) if self.provider == "google" else self.max_seconds
+
+
+def default_transcript_folder() -> str:
+    """Documents/SpeTte transcripts (the user's own documents folder, as the system names it)."""
+    from pathlib import Path
+    from PyQt6.QtCore import QStandardPaths
+    documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return str(Path(documents or Path.home()) / "SpeTte transcripts")
+
+
+def transcript_folder(stt: "SttSettings") -> str:
+    return stt.transcript_folder or default_transcript_folder()
 
 
 def _flag(value, default: bool) -> bool:
@@ -98,6 +112,8 @@ class Settings:
         s.file_timestamps = _flag(q.value("file_timestamps", "true"), True)
         language = str(q.value("file_language", "auto"))
         s.file_language = language if language in FILE_LANGUAGES else "auto"
+        s.save_transcripts = _flag(q.value("save_transcripts", "true"), True)
+        s.transcript_folder = str(q.value("transcript_folder", "") or "")
         s.update_asked = _flag(q.value("update_asked", "false"), False)
         s.update_check = _flag(q.value("update_check", "false"), False)
         channel = str(q.value("update_channel", "stable"))
@@ -125,6 +141,8 @@ class Settings:
         q.setValue("background_copy", s.background_copy)
         q.setValue("file_timestamps", s.file_timestamps)
         q.setValue("file_language", s.file_language)
+        q.setValue("save_transcripts", s.save_transcripts)
+        q.setValue("transcript_folder", s.transcript_folder)
         q.setValue("update_asked", s.update_asked)
         q.setValue("update_check", s.update_check)
         q.setValue("update_channel", s.update_channel)

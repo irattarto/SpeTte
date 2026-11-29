@@ -422,7 +422,7 @@ def test_a_long_file_is_transcribed_in_pieces_with_continuous_times_and_one_lang
         report["language"] = language or "en"
         if progress:
             progress(1.0)
-        return [Segment(0.1, 0.5, f"piece {len(calls)}")], plan
+        return [Segment(0.1, 0.5, f"Piece {len(calls)}.")], plan
     monkeypatch.setattr(local_stt, "transcribe_file", transcribe)
     worker = FileTranscriptionWorker(str(path), None, timestamps=True)
     progress = []
@@ -434,3 +434,239 @@ def test_a_long_file_is_transcribed_in_pieces_with_continuous_times_and_one_lang
     assert lines[0] == "--- meeting.wav (00:00:07) ---"
     assert [line.split("]")[0] for line in lines[1:]] == ["[00:00:01", "[00:00:03", "[00:00:05"]   # offsets added
     assert progress == sorted(progress) and progress[-1] == 100
+
+
+# --- lines rebuilt from the words -------------------------------------------------------------------------------
+def words_segment(*words):
+    """A segment from (text, start, end) words, as Whisper's word timing gives them."""
+    return Segment(words[0][1], words[-1][2], "".join(w for w, _, _ in words).strip(), tuple(words))
+
+
+def test_a_word_split_between_two_lines_is_joined_again():
+    # Whisper ended one line inside "nehézségek": the second piece has no leading space
+    first = words_segment((" a", 14.0, 14.2), (" bizalmi", 14.3, 14.8), (" nehézség", 14.9, 15.5))
+    second = words_segment(("ek", 15.5, 15.7), (" a", 15.8, 15.9), (" levelében.", 16.0, 16.6))
+    assert transcript.format_transcript([first, second], timestamps=True) == \
+        "[00:00:14] a bizalmi nehézségek a levelében."
+
+
+def test_one_line_per_sentence_even_when_whisper_split_or_joined_them():
+    seg = words_segment((" Miközben", 14.0, 14.5), (" mindenki", 14.6, 15.0), (" találgatta,", 15.1, 15.8))
+    rest = words_segment((" mi", 22.0, 22.2), (" zavarban", 22.3, 22.9), (" voltunk.", 23.0, 23.5),
+                         (" Aztán", 24.0, 24.3), (" kiderült.", 24.4, 25.0))
+    lines = transcript.format_transcript([seg, rest], timestamps=True).splitlines()
+    assert lines == ["[00:00:14] Miközben mindenki találgatta,",          # a 6 s pause: a new line
+                     "[00:00:22] mi zavarban voltunk.",
+                     "[00:00:24] Aztán kiderült."]                         # a new sentence: a new line
+
+
+def test_dates_and_ordinals_do_not_end_a_sentence():
+    seg = words_segment((" 2024.", 1.0, 1.4), (" november", 1.5, 1.9), (" 29.", 2.0, 2.3), (" A", 2.4, 2.5),
+                        (" 2.", 2.6, 2.8), (" fejezet", 2.9, 3.3), (" kezdődik.", 3.4, 3.9))
+    assert transcript.format_transcript([seg], timestamps=True) == \
+        "[00:00:01] 2024. november 29. A 2. fejezet kezdődik."
+
+
+def test_paragraphs_from_words_break_only_at_pauses():
+    seg = words_segment((" Egy.", 0.0, 0.5), (" Kettő.", 0.6, 1.0), (" Három", 5.0, 5.4), ("negyed.", 5.4, 5.9))
+    assert transcript.format_transcript([seg], timestamps=False) == "Egy. Kettő.\n\nHáromnegyed."
+
+
+def test_a_long_sentence_without_an_ending_still_gets_new_lines():
+    words = [(f" szó{i}{',' if i % 10 == 9 else ''}", float(i), i + 0.8) for i in range(100)]
+    lines = transcript.format_transcript([words_segment(*words)], timestamps=True).splitlines()
+    assert 4 <= len(lines) <= 9 and lines[1].startswith("[00:00:")                   # cut at commas (12 s, 25 s)
+    assert all(line.split("] ", 1)[1].split()[-1].endswith(",") for line in lines[:-1])   # at the commas
+
+
+# --- a file transcript is never overwritten, and always saved ---------------------------------------------------
+def background_recording(window, text):
+    window._background_recording = True               # recorded while SpeTte was in the background
+    window._on_transcription_ready(text)
+
+
+def test_a_dictation_never_replaces_a_file_transcript(window):
+    window.settings.stt.background_replace = True     # the setting says "replace"
+    window.transcribe_files(["meeting.webm"])
+    window.made[0].finish("--- meeting.webm (01:00:00) ---\n[00:00:00] Hours of work.")
+    background_recording(window, "a quick note")
+    assert window.text_edit.toPlainText() == "--- meeting.webm (01:00:00) ---\n[00:00:00] Hours of work.\na quick note\n"
+    assert "file transcript" in window.statusBar().currentMessage()        # said the first time
+    background_recording(window, "another note")
+    assert window.text_edit.toPlainText().endswith("a quick note\nanother note\n")
+    assert "file transcript" not in window.statusBar().currentMessage()    # only once per document
+
+
+def test_after_clearing_dictation_replaces_again_and_undo_restores_the_protection(window):
+    window.settings.stt.background_replace = True
+    window.transcribe_files(["talk.mp3"])
+    window.made[0].finish("--- talk.mp3 (00:10:00) ---\n[00:00:00] Text.")
+    window.clear_text()
+    background_recording(window, "first")
+    background_recording(window, "second")
+    assert window.text_edit.toPlainText() == "second\n"                    # a new document: replace as set
+
+
+
+def test_clear_then_ctrl_z_brings_the_transcript_back_still_protected(window):
+    window.settings.stt.background_replace = True
+    window.transcribe_files(["talk.mp3"])
+    window.made[0].finish("--- talk.mp3 (00:10:00) ---\n[00:00:00] Text.")
+    window.clear_text()
+    window.text_edit.undo()                                                 # one Ctrl+Z: the transcript is back
+    assert "--- talk.mp3 (00:10:00) ---" in window.text_edit.toPlainText()
+    background_recording(window, "note")
+    text = window.text_edit.toPlainText()
+    assert "--- talk.mp3 (00:10:00) ---" in text and "[00:00:00] Text." in text and "note" in text   # not replaced
+
+
+def test_each_recording_is_one_undo_step(window):
+    window.text_edit.setPlainText("First.")
+    place_cursor(window, len("First."))
+    front_recording(window, "Second.")                       # at the end: a new line and the text
+    window.text_edit.undo()
+    assert window.text_edit.toPlainText() == "First."
+
+
+def test_every_file_transcript_is_saved_at_once(window, tmp_path):
+    window.transcribe_files(["C:/rec/Board meeting: May?.webm", "talk.mp3"])
+    window.made[0].finish("--- Board meeting: May?.webm (01:00:00) ---\n[00:00:00] Hello.")
+    window.made[1].finish("--- talk.mp3 (00:01:00) ---\n[00:00:00] Bye.")
+    saved = sorted((tmp_path / "transcripts").iterdir())
+    assert len(saved) == 2
+    names = [p.name for p in saved]
+    assert any(n.startswith("Board meeting_ May_ - transcript ") and n.endswith(".txt") for n in names)
+    assert "[00:00:00] Hello." in next(p for p in saved if p.name.startswith("Board")).read_text(encoding="utf-8")
+
+
+def test_saving_never_overwrites_and_can_be_switched_off(tmp_path, window):
+    from datetime import datetime
+    now = datetime(2026, 11, 29, 16, 5)
+    first = transcript.save("one", "a.mp3", tmp_path / "out", now)
+    second = transcript.save("two", "a.mp3", tmp_path / "out", now)
+    assert (first.name, second.name) == ("a - transcript 2026-11-29 16-05.txt", "a - transcript 2026-11-29 16-05 (2).txt")
+    assert first.read_text(encoding="utf-8") == "one\n"
+    window.settings.stt.save_transcripts = False
+    window.transcribe_files(["x.mp3"])
+    window.made[0].finish("--- x.mp3 (00:00:05) ---\n[00:00:00] X.")
+    assert not (tmp_path / "transcripts").exists()
+
+
+def test_a_failed_save_keeps_the_text_and_says_so(window, monkeypatch):
+    monkeypatch.setattr(transcript, "save", lambda *a: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    window.transcribe_files(["x.mp3"])
+    window.made[0].finish("--- x.mp3 (00:00:05) ---\n[00:00:00] Kept.")
+    assert "Kept." in window.text_edit.toPlainText()
+    assert "could not be saved" in window.statusBar().currentMessage()
+
+
+def test_the_folder_button_opens_the_transcripts_folder(window, tmp_path, monkeypatch):
+    from PyQt6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    window.folder_button.click()
+    assert Path(opened[0]) == tmp_path / "transcripts" and (tmp_path / "transcripts").is_dir()
+    window.settings.stt.transcript_folder = str(tmp_path / "mine")
+    window.folder_button.click()
+    assert Path(opened[1]) == tmp_path / "mine"
+
+
+def test_settings_explain_the_protection_and_choose_the_folder(app, settings, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog
+    from spette.settings_dialog import SettingsDialog
+    dialog = SettingsDialog(settings, microphones=[], detect_hardware=False, file_transcript_open=True)
+    assert "holds a file transcript now" in dialog.replace_note.text() and "never replaced" in dialog.replace_note.text()
+    assert dialog.save_transcripts_check.isChecked()
+    assert dialog.transcript_folder_edit.text() == str(tmp_path / "transcripts")       # the default
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "chosen"))
+    dialog._choose_transcript_folder()
+    dialog.save_transcripts_check.setChecked(False)
+    dialog.accept()
+    assert settings.stt.transcript_folder == str(tmp_path / "chosen") and settings.stt.save_transcripts is False
+    calm = SettingsDialog(settings, microphones=[], detect_hardware=False)
+    assert "holds a file transcript now" not in calm.replace_note.text()
+
+
+def test_fast_speech_gets_readable_lines():
+    words = [(f" word{i}{',' if i % 6 == 5 else ''}", i * 0.2, i * 0.2 + 0.15) for i in range(120)]   # 24 s, fast
+    lines = transcript.format_transcript([words_segment(*words)], timestamps=True).splitlines()
+    assert all(len(line.split("] ", 1)[1]) <= transcript.LONGEST_CHARS for line in lines) and len(lines) >= 4
+
+
+def test_a_line_never_breaks_inside_a_word():
+    words = [(" x" * 1, i * 0.1, i * 0.1 + 0.05) for i in range(200)] + [("continuation", 20.0, 20.5)]
+    text = transcript.format_transcript([words_segment(*words)], timestamps=True)
+    assert "xcontinuation" in text.replace(" ", "")                  # glued to its word, not on a new line
+    assert not any(line.split("] ", 1)[1].startswith("continuation") for line in text.splitlines())
+
+
+def test_a_sentence_end_before_a_lowercase_word_breaks_a_long_line_but_not_a_date():
+    long_start = [(f" word{i}", i * 0.3, i * 0.3 + 0.2) for i in range(14)] + [(" publicly.", 4.2, 4.6)]
+    rest = [(" and", 4.7, 4.8), (" the", 4.9, 5.0), (" people.", 5.1, 5.5)]
+    lines = transcript.format_transcript([words_segment(*(long_start + rest))], timestamps=True).splitlines()
+    assert lines[0].endswith("publicly.") and lines[1].split("] ")[1] == "and the people."
+    short = [(" Yes.", 0.0, 0.3), (" and", 0.4, 0.5), (" no.", 0.6, 0.8)]          # a short line: stays together
+    assert transcript.format_transcript([words_segment(*short)], timestamps=True) == "[00:00:00] Yes. and no."
+    date = [(f" word{i}", i * 0.3, i * 0.3 + 0.2) for i in range(16)] + [(" 2024.", 5.0, 5.4), (" november", 5.5, 5.9)]
+    assert "2024. november" in transcript.format_transcript([words_segment(*date)], timestamps=True)
+
+
+# --- a recording goes where the cursor is ------------------------------------------------------------------------
+def place_cursor(window, position, select_to=None):
+    from PyQt6.QtGui import QTextCursor
+    cursor = window.text_edit.textCursor()
+    cursor.setPosition(position)
+    if select_to is not None:
+        cursor.setPosition(select_to, QTextCursor.MoveMode.KeepAnchor)
+    window.text_edit.setTextCursor(cursor)
+
+
+def front_recording(window, text):
+    window._background_recording = False
+    window._on_transcription_ready(text)
+
+
+def test_a_recording_goes_where_the_cursor_is_with_spaces(window):
+    window.text_edit.setPlainText("The board met today.")
+    place_cursor(window, len("The board"))
+    front_recording(window, "of trustees")
+    assert window.text_edit.toPlainText() == "The board of trustees met today."
+    place_cursor(window, len("The board of trustees met today"))       # before the full stop: no space after
+    front_recording(window, "at noon")
+    assert window.text_edit.toPlainText() == "The board of trustees met today at noon."
+
+
+def test_at_the_end_each_recording_starts_a_new_line_as_before(window):
+    window.text_edit.setPlainText("First.")
+    place_cursor(window, len("First."))
+    front_recording(window, "Second.")
+    front_recording(window, "Third.")
+    assert window.text_edit.toPlainText() == "First.\nSecond.\nThird.\n"
+
+
+def test_selected_text_is_replaced_and_undo_brings_it_back(window):
+    window.text_edit.setPlainText("We met on Monday.")
+    place_cursor(window, len("We met on "), len("We met on Monday"))
+    front_recording(window, "Tuesday")
+    assert window.text_edit.toPlainText() == "We met on Tuesday."
+    window.text_edit.undo()
+    assert window.text_edit.toPlainText() == "We met on Monday."
+
+
+def test_a_recording_inside_a_transcript_goes_to_the_cursor(window):
+    window.settings.stt.background_replace = True
+    window.transcribe_files(["meeting.webm"])
+    window.made[0].finish("--- meeting.webm (00:01:00) ---\n[00:00:05] The rector resigned.")
+    text = window.text_edit.toPlainText()
+    place_cursor(window, text.index("resigned"))
+    background_recording(window, "suddenly")                 # with the shortcut, while SpeTte is in the background
+    assert "[00:00:05] The rector suddenly resigned." in window.text_edit.toPlainText()
+
+
+def test_selecting_everything_never_lets_a_recording_replace_a_transcript(window):
+    window.transcribe_files(["meeting.webm"])
+    window.made[0].finish("--- meeting.webm (00:01:00) ---\n[00:00:05] Hours of work.")
+    window.text_edit.selectAll()
+    front_recording(window, "oops")
+    text = window.text_edit.toPlainText()
+    assert text.startswith("--- meeting.webm (00:01:00) ---\n[00:00:05] Hours of work.") and text.endswith("oops\n")

@@ -181,10 +181,12 @@ class FileTranscriptionWorker(QThread):
                 pieces, used = local_stt.transcribe_file(
                     samples, plan, language=language, status=self.status.emit,
                     progress=lambda share, s=start, n=length: self._progress(s + share * n, total),
-                    should_stop=self.isInterruptionRequested, report=info, word_timing=self.timestamps)
+                    should_stop=self.isInterruptionRequested, report=info, word_timing=True, batched=True)
                 if language is None and pieces and info.get('language'):
                     language = info['language']     # detected once, from the first piece with speech, then kept
-                segments += [local_stt.Segment(p.start + start, p.end + start, p.text) for p in pieces]
+                segments += [local_stt.Segment(p.start + start, p.end + start, p.text,
+                                               tuple((w, a + start, b + start) for w, a, b in p.words))
+                             for p in pieces]
                 del samples                         # the next piece is decoded only after this one is gone
             if duration < 0.5:
                 raise _UserMessage(f"{name} has no sound to transcribe.")
