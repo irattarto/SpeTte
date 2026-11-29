@@ -48,10 +48,11 @@ jobs:
           fi
           pre=true
           if [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "${MESSAGE}" != *"[pre-release v"* ]]; then pre=false; fi
-          # however the release was asked for, its tag must match the version inside the program
+          # however the release was asked for, its tag must be exactly the version inside the program (beta suffix
+          # included: the updater compares it with the releases on GitHub)
           if [[ "${publish}" == "true" && "${tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+ ]]; then
             version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' spette/version.py)"
-            if [[ "v${version}" != "${tag%%-*}" ]]; then
+            if [[ "v${version}" != "${tag}" ]]; then
               echo "Release tag ${tag} does not match spette/version.py (v${version})" >&2
               exit 1
             fi
@@ -77,9 +78,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           $version = Select-String -Path spette\version.py -Pattern '^__version__ = "(.+)"' | ForEach-Object { $_.Matches[0].Groups[1].Value }
-          # v1.6.0 or a pre-release such as v1.6.0-beta.1 (the part before the first '-' must match)
-          $tagBase = ($env:REF_NAME -split '-')[0]
-          if ("v$version" -ne $tagBase) { Write-Error "Tag $env:REF_NAME does not match spette/version.py (v$version)"; exit 1 }
+          # exactly: v1.6.0, or a pre-release such as v1.6.0-beta.1 with the same suffix in version.py
+          if ("v$version" -ne $env:REF_NAME) { Write-Error "Tag $env:REF_NAME does not match spette/version.py (v$version)"; exit 1 }
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -168,6 +168,40 @@ jobs:
           Start-Sleep -Seconds 2
           Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           Write-Host "Installer installed, ran and uninstalled."
+      - name: Smoke test an update (the updater's own command, over a running SpeTte)
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:HOME = "$env:RUNNER_TEMP\smoke-home3"
+          $dir = "$env:RUNNER_TEMP\updated"
+          Start-Process -FilePath .\SpeTte-Setup-x64.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait
+          $old = Start-Process -FilePath "$dir\SpeTte.exe" -PassThru
+          Start-Sleep -Seconds 10
+          # the exact command spette.updater runs: it waits for the old SpeTte to quit, then runs the setup silently
+          $env:UPDATE_SETUP = (Resolve-Path .\SpeTte-Setup-x64.exe).Path
+          $env:UPDATE_OLD_PID = "$($old.Id)"
+          Set-Content -Path run_update.py -Value @'
+          import os, subprocess
+          from spette import updater
+          args, extra = updater.windows_update_command(os.environ["UPDATE_SETUP"], int(os.environ["UPDATE_OLD_PID"]))
+          subprocess.Popen(args, env=dict(os.environ, **extra))
+          '@
+          python run_update.py
+          Start-Sleep -Seconds 8
+          if (-not (Get-Process -Id $old.Id -ErrorAction SilentlyContinue)) { Write-Error "The update did not wait for SpeTte to quit"; exit 1 }
+          Stop-Process -Id $old.Id                      # SpeTte quits (in the app: right after starting the command)
+          $deadline = (Get-Date).AddSeconds(180)
+          do {
+            Start-Sleep -Seconds 5
+            $running = @(Get-Process SpeTte -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" -and $_.Id -ne $old.Id })
+          } until ($running.Count -gt 0 -or (Get-Date) -gt $deadline)
+          if ($running.Count -eq 0) { Write-Error "SpeTte was not started again after the update"; exit 1 }
+          Start-Sleep -Seconds 5
+          $running = @(Get-Process SpeTte -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir*" })
+          $running | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Write-Host "The update waited for SpeTte to quit, installed over it and started it again."
       # Release builds go straight to the release; other runs only check that everything builds
       - name: Attach the files to the release
         if: needs.plan.outputs.publish == 'true'

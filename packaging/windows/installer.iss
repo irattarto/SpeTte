@@ -27,6 +27,9 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; an update normally starts once SpeTte has quit (the updater waits for it); should SpeTte still run (hidden in the
+; tray it ignores a polite close), the silent update closes it anyway instead of failing halfway
+CloseApplications=force
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
@@ -40,8 +43,15 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
+; SpeTte's updater runs this setup with /SILENT /CLOSEAPPLICATIONS /RESTARTAPP=1: start the new version afterwards
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: RestartAfterUpdate
 
 [Code]
+function RestartAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RESTARTAPP|0}') = '1';
+end;
+
 // Settings and downloaded models live in %LOCALAPPDATA%\SpeTte; ask before deleting them
 // (never in a silent uninstall: the files are large and expensive to download again).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

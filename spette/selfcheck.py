@@ -16,7 +16,7 @@ REQUIRED_FILES = (
 REQUIRED_MODULES = (
     "PyQt6.QtWidgets", "speech_recognition", "pyaudio",
     "faster_whisper", "ctranslate2", "onnxruntime", "av", "pynput", "requests", "keyring",
-    "spette.keystore",
+    "spette.keystore", "spette.updater",
     "spette.main_window",
 )
 

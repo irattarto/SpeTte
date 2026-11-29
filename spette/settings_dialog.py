@@ -16,7 +16,9 @@ from spette.logger import get_logger
 from spette.settings import (
     DEVICES, LANGUAGES, MAX_SECONDS, MIN_SECONDS, GOOGLE_MAX_SECONDS, Settings,
 )
-from spette.workers import CudaDownloadWorker, HardwareWorker, ModelDownloadWorker, stop_workers
+from spette.workers import (
+    CudaDownloadWorker, HardwareWorker, ModelDownloadWorker, UpdateCheckWorker, stop_workers,
+)
 
 DEVICE_LABELS = {
     "auto": "Automatic (GPU if usable, otherwise CPU)",
@@ -173,9 +175,17 @@ class SettingsDialog(QDialog):
         self.file_timestamps_check = QCheckBox("Start each line with its time, e.g. [00:01:15] (otherwise plain "
                                                "paragraphs)")
         files_layout.addWidget(self.file_timestamps_check)
+        language_row = QHBoxLayout()
+        language_row.addWidget(QLabel("Language of files:"))
+        self.file_language_combo = QComboBox()
+        self.file_language_combo.addItem("Detect it from each file (recordings from others, meetings)", "auto")
+        self.file_language_combo.addItem("The language above, as for recordings", "same")
+        language_row.addWidget(self.file_language_combo, 1)
+        files_layout.addLayout(language_row)
         files_note = QLabel("Files are always transcribed on this computer with Whisper (Google accepts at most a "
-                            "minute), in the language above, with the model and compute device chosen for local "
-                            "recognition. Use 📂 Transcribe file or drop files onto the window.")
+                            "minute), with the model and compute device chosen for local recognition. Detecting "
+                            "the language listens to the first 30 seconds of speech. Use 📂 Transcribe file or drop "
+                            "files onto the window.")
         files_note.setWordWrap(True)
         files_layout.addWidget(files_note)
         layout.addWidget(files_box)
@@ -231,6 +241,7 @@ class SettingsDialog(QDialog):
         self.hotkey_hint.setTextFormat(Qt.TextFormat.PlainText)
         key_layout.addRow(self.hotkey_hint)
         window_layout.addWidget(key_box)
+        self._setup_update_box(window_layout)
         window_layout.addStretch()
         layout.addStretch()
 
@@ -261,6 +272,9 @@ class SettingsDialog(QDialog):
         self.replace_check.setChecked(s.background_replace)
         self.copy_check.setChecked(s.background_copy)
         self.file_timestamps_check.setChecked(s.file_timestamps)
+        self.file_language_combo.setCurrentIndex(max(0, self.file_language_combo.findData(s.file_language)))
+        self.update_check_box.setChecked(s.update_check)
+        self.update_channel_combo.setCurrentIndex(max(0, self.update_channel_combo.findData(s.update_channel)))
         self.hotkey_check.setChecked(s.hotkey_enabled)
         self.hotkey_edit.set_combo(parse_combo(s.hotkey))
         self.hotkey_mode_combo.setCurrentIndex(max(0, self.hotkey_mode_combo.findData(s.hotkey_mode)))
@@ -302,6 +316,60 @@ class SettingsDialog(QDialog):
         # The keyring is asked only once Google is chosen: on Linux a locked keyring can hold the window until it is
         # unlocked, which Whisper users (the default) should never meet.
         self._google_key_loaded = False
+
+    def _setup_update_box(self, layout: QVBoxLayout):
+        from spette import updater
+        from spette.version import __version__
+        box = QGroupBox("Updates")
+        column = QVBoxLayout(box)
+        self._install_kind = updater.install_kind()
+        about = QLabel(f"This is SpeTte {__version__}, {updater.describe_kind(self._install_kind)}.")
+        about.setWordWrap(True)
+        about.setTextFormat(Qt.TextFormat.PlainText)
+        column.addWidget(about)
+        self.update_check_box = QCheckBox("Look for a new version when SpeTte starts and once a day (it asks "
+                                          "before downloading anything)")
+        column.addWidget(self.update_check_box)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Versions:"))
+        self.update_channel_combo = QComboBox()
+        self.update_channel_combo.addItem("Stable releases only", "stable")
+        self.update_channel_combo.addItem("Beta releases too (newest features, less tested)", "beta")
+        row.addWidget(self.update_channel_combo, 1)
+        self.update_now_button = QPushButton("Check now")
+        self.update_now_button.clicked.connect(self._check_updates_now)
+        row.addWidget(self.update_now_button)
+        column.addLayout(row)
+        self.update_status = QLabel("Looking for updates asks GitHub (github.com) for SpeTte's list of releases; "
+                                    "nothing else is sent.")
+        self.update_status.setWordWrap(True)
+        self.update_status.setTextFormat(Qt.TextFormat.PlainText)
+        column.addWidget(self.update_status)
+        layout.addWidget(box)
+        self.update_found = None            # a release found with Check now; the main window offers it after OK
+
+    def _check_updates_now(self):
+        worker = UpdateCheckWorker(self.update_channel_combo.currentData() or "stable", "", self)
+        # bound methods, no lambdas: they are disconnected by themselves if the dialog closes during the check
+        worker.found.connect(self._on_update_found)
+        worker.none.connect(self._on_update_none)
+        worker.error.connect(self.update_status.setText)
+        worker.finished.connect(self._on_update_check_finished)
+        self.update_now_button.setEnabled(False)
+        self.update_status.setText("Asking GitHub...")
+        self._track(worker)
+
+    def _on_update_none(self):
+        self.update_status.setText("You have the newest version for this choice.")
+
+    def _on_update_check_finished(self):
+        self.update_now_button.setEnabled(True)
+
+    def _on_update_found(self, release):
+        self.update_found = release
+        kind = "beta " if release.beta else ""
+        self.update_status.setText(f"SpeTte {release.version} ({kind}release) is available. Press OK and SpeTte "
+                                   "offers it.")
 
     def _refresh_google_key(self, message: str = ""):
         self._google_key_loaded = True
@@ -368,6 +436,11 @@ class SettingsDialog(QDialog):
         s.background_replace = self.replace_check.isChecked()
         s.background_copy = self.copy_check.isChecked()
         s.file_timestamps = self.file_timestamps_check.isChecked()
+        s.file_language = self.file_language_combo.currentData() or "auto"
+        if self.update_check_box.isChecked() != s.update_check:
+            s.update_asked = True                       # chosen here: the first-start question is not needed
+        s.update_check = self.update_check_box.isChecked()
+        s.update_channel = self.update_channel_combo.currentData() or "stable"
         s.hotkey_enabled = self.hotkey_check.isChecked()
         s.hotkey = combo_to_setting(self.hotkey_edit.combo)
         s.hotkey_mode = self.hotkey_mode_combo.currentData()

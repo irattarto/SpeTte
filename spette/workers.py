@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -144,8 +144,9 @@ class FileTranscriptionWorker(QThread):
     result_ready = pyqtSignal(str)
     error = pyqtSignal(str)
 
-    def __init__(self, path: str, language: str, whisper_model: str = "small", whisper_device: str = "auto",
+    def __init__(self, path: str, language: Optional[str], whisper_model: str = "small", whisper_device: str = "auto",
                  timestamps: bool = True, parent=None):
+        # language None: Whisper detects it from the first 30 seconds of speech
         super().__init__(parent)
         self.path = path
         self.language = language
@@ -200,6 +201,62 @@ class FileTranscriptionWorker(QThread):
             self.logger.error(f"File transcription failed: {type(e).__name__}\n{where}")
             reason = str(e)[:240] if isinstance(e, RuntimeError) else describe_error(e)
             self.error.emit(f"{name}: transcription failed: {reason}")
+
+
+class UpdateCheckWorker(QThread):
+    """Asks GitHub whether a newer SpeTte exists for the chosen channel."""
+
+    found = pyqtSignal(object)          # spette.updater.Release
+    none = pyqtSignal()
+    error = pyqtSignal(str)
+
+    def __init__(self, channel: str, skipped: str = "", parent=None):
+        super().__init__(parent)
+        self.channel = channel
+        self.skipped = skipped
+
+    def run(self):
+        from spette import updater
+        try:
+            release = updater.check(self.channel, self.skipped)
+        except updater.UpdateError as e:
+            self.error.emit(str(e))
+            return
+        except Exception as e:
+            get_logger('update_check_worker').warning(f"Update check failed: {type(e).__name__}")
+            self.error.emit(f"The update check failed ({type(e).__name__}).")
+            return
+        if release is None:
+            self.none.emit()
+        else:
+            self.found.emit(release)
+
+
+class UpdateDownloadWorker(QThread):
+    """Downloads an update and checks its size and SHA-256 digest."""
+
+    progress = pyqtSignal(int)          # 0..100
+    done = pyqtSignal(object)           # pathlib.Path of the checked file
+    error = pyqtSignal(str)
+
+    def __init__(self, asset, parent=None):
+        super().__init__(parent)
+        self.asset = asset
+
+    def run(self):
+        from spette import updater
+        try:
+            path = updater.download(self.asset, progress=lambda done, total: self.progress.emit(done * 100 // total),
+                                    should_stop=self.isInterruptionRequested)
+            path = updater.prepare(path, updater.install_kind())     # the slow copy here, not at the restart
+        except updater.UpdateError as e:
+            self.error.emit(str(e))
+            return
+        except Exception as e:
+            get_logger('update_download_worker').warning(f"Update download failed: {type(e).__name__}")
+            self.error.emit(f"The update download failed ({type(e).__name__}).")
+            return
+        self.done.emit(path)
 
 
 class CudaDownloadWorker(QThread):

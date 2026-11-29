@@ -46,6 +46,8 @@ def settings(tmp_path):
     from spette.settings import Settings
     loaded = Settings(QSettings(str(tmp_path / "spette.ini"), QSettings.Format.IniFormat))
     loaded.stt.hotkey_enabled = False        # tests never listen to the real keyboard
+    loaded.stt.update_check = False          # nor ask GitHub for updates
+    loaded.stt.update_asked = True           # and the first-start question never blocks a test
     return loaded
 
 

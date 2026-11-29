@@ -70,6 +70,7 @@ def test_closing_settings_during_a_download_no_longer_freezes_or_crashes(tmp_pat
         from spette import local_stt
         from spette.settings import Settings
         from spette.settings_dialog import SettingsDialog
+        local_stt.download_model = lambda model, status=None: time.sleep(4)   # "Download now" only downloads
         local_stt.load_model = lambda plan, status=None: time.sleep(4)
         s = Settings(QSettings({str(tmp_path / 'p.ini')!r}, QSettings.Format.IniFormat))
         d = SettingsDialog(s, microphones=[], detect_hardware=False, tray_available=True, hotkey_status=(True, ""))

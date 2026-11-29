@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         self._prefetch_hardware()
         for delay in (3000, 10000, 30000):      # a tray that starts later than SpeTte (some desktops)
             QTimer.singleShot(delay, self._recheck_tray)
+        self._setup_updates()
 
     # ------------------------------------------------------------------ UI
     def _setup_ui(self):
@@ -222,6 +223,9 @@ class MainWindow(QMainWindow):
         # more files can be queued while files are transcribed, but not during a recording or its transcription
         self.file_button.setEnabled(not self._recording and not self._settings_open
                                     and (not self._busy or self._file_worker is not None))
+        # an update waiting for SpeTte to be idle: look again once this change has settled
+        if getattr(self, "_pending_update", None) is not None or getattr(self, "_ready_update", None) is not None:
+            QTimer.singleShot(0, self._offer_update_when_idle)
 
     def _show_icons(self):
         """The tray and window icons for the current state."""
@@ -270,6 +274,11 @@ class MainWindow(QMainWindow):
     def quit_app(self):
         self._quitting = True
         self.close()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_pending_update", None) is not None or getattr(self, "_ready_update", None) is not None:
+            QTimer.singleShot(0, self._offer_update_when_idle)     # an update noted in the tray while hidden
 
     def changeEvent(self, event):
         if (event.type() == QEvent.Type.WindowStateChange and self.isMinimized()
@@ -372,16 +381,20 @@ class MainWindow(QMainWindow):
         self.hotkey.stop()                       # no recording while the keys are being chosen
         self._settings_open = True
         self._refresh_state()
+        found = None
         try:
             dialog = SettingsDialog(self.settings, self)
             if tab is not None:
                 dialog.tabs.setCurrentIndex(tab)
-            dialog.exec()
+            if dialog.exec():
+                found = getattr(dialog, "update_found", None)      # Check now found a newer version
         finally:
             self._settings_open = False
-            self._refresh_state()
         if not self._quitting:                   # Quit from the tray while the dialog was open: stay stopped
             self.apply_settings()
+            if found is not None and self._ready_update is None and self._update_download is None:
+                self._pending_update = found
+        self._refresh_state()                    # also offers that update, now that SpeTte is idle
 
     # -------------------------------------------------------- recording
     def toggle_recording(self):
@@ -570,7 +583,8 @@ class MainWindow(QMainWindow):
         path = self._file_queue.pop(0)
         stt = self.settings.stt
         self._whisper_idle.stop()                # the model is in use: do not unload it meanwhile
-        worker = FileTranscriptionWorker(path, stt.language, stt.whisper_model, stt.whisper_device,
+        language = None if stt.file_language == "auto" else stt.language     # None: Whisper detects it
+        worker = FileTranscriptionWorker(path, language, stt.whisper_model, stt.whisper_device,
                                          stt.file_timestamps)
         worker.status.connect(self._on_file_status)
         worker.progress.connect(self.progress_bar.setValue)
@@ -664,6 +678,240 @@ class MainWindow(QMainWindow):
         if not self._handle_drag(event):
             super().dropEvent(event)
 
+    # ------------------------------------------------------------- updates
+    def _setup_updates(self):
+        """A first look shortly after the start, then once a day; only with "look for a new version" on."""
+        self.update_first_check_ms = 20 * 1000
+        self.update_interval_ms = 24 * 60 * 60 * 1000
+        self._update_worker = None              # asking GitHub
+        self._update_download = None            # downloading an update
+        self._pending_update = None             # a newer release, offered once SpeTte is idle
+        self._ready_update = None               # (release, file) downloaded and checked, installed once idle
+        self._offering_update = False           # an update question is showing
+        self._update_note_for = ""              # the release the tray already told about
+        self._update_first = QTimer(self)
+        self._update_first.setSingleShot(True)
+        self._update_first.timeout.connect(self.check_for_updates)
+        self._update_first.start(self.update_first_check_ms)
+        self._update_daily = QTimer(self)
+        self._update_daily.timeout.connect(self.check_for_updates)
+        self._update_daily.start(self.update_interval_ms)
+        self._update_ask = QTimer(self)             # the one-time question whether to look for updates at all
+        self._update_ask.setSingleShot(True)
+        self._update_ask.timeout.connect(self._ask_about_updates)
+        if not self.settings.stt.update_asked:
+            self._update_ask.start(3000)
+        QTimer.singleShot(0, self._clean_updates)
+        self._restore_text_after_update()
+
+    # the text in the window survives the restart of an update (it is the user's work, maybe a long transcript)
+    @staticmethod
+    def _restore_file():
+        from spette.paths import get_data_dir
+        return get_data_dir() / "text-before-update.txt"
+
+    def _save_text_for_restart(self) -> None:
+        text = self.text_edit.toPlainText()
+        if text.strip():
+            try:
+                self._restore_file().write_text(text, encoding="utf-8")
+            except OSError as e:
+                self.logger.warning(f"The text could not be kept for the restart: {type(e).__name__}")
+
+    def _restore_text_after_update(self) -> None:
+        path = self._restore_file()
+        try:
+            if not path.is_file():
+                return
+            text = path.read_text(encoding="utf-8")
+            path.unlink()                               # read once, then gone: it is the user's private text
+        except OSError as e:
+            self.logger.warning(f"The text from before the update could not be read: {type(e).__name__}")
+            return
+        if text and not self.text_edit.toPlainText():
+            self.text_edit.setPlainText(text)
+            self.text_edit.moveCursor(QTextCursor.MoveOperation.End)
+            self.statusBar().showMessage("Updated. The text from before the update is back.", 8000)
+
+    def _ask_about_updates(self):
+        """Once, at the first start: may SpeTte contact GitHub at all? (Nothing is contacted before the answer.)"""
+        stt = self.settings.stt
+        if stt.update_asked:
+            return
+        if not self._is_idle() or not self.isVisible():
+            self._update_ask.start(30 * 1000)          # later, when nothing else goes on and the window is seen
+            return
+        self._offering_update = True
+        try:
+            allowed = self._ask_update_permission()
+        finally:
+            self._offering_update = False
+        stt.update_asked, stt.update_check = True, allowed
+        self.settings.save()
+        if allowed:
+            self._update_first.start(3000)
+
+    def _ask_update_permission(self) -> bool:
+        answer = QMessageBox.question(
+            self, "Look for updates?",
+            "Should SpeTte look for new versions on GitHub?\n\nIt asks github.com for SpeTte's list of releases when "
+            "it starts and once a day. Nothing else is sent, your speech never leaves the computer, and it always "
+            "asks before downloading anything.\n\nYou can change this in Settings > Window and shortcut.")
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _clean_updates(self):
+        from spette import updater
+        updater.clean_updates_dir()
+
+    def check_for_updates(self):
+        """The automatic look (Settings > Check now has its own). Quiet when nothing is found or GitHub fails."""
+        stt = self.settings.stt
+        if (not stt.update_check or self._quitting or self._update_worker is not None
+                or self._update_download is not None or self._ready_update is not None):
+            return
+        from spette.workers import UpdateCheckWorker
+        worker = UpdateCheckWorker(stt.update_channel, stt.update_skipped)
+        worker.found.connect(self._on_update_found)
+        worker.error.connect(lambda message: self.logger.info(f"Update check: {message}"))
+        worker.finished.connect(lambda w=worker: self._on_update_check_finished(w))
+        self._update_worker = worker
+        worker.start()
+
+    def _on_update_check_finished(self, worker):
+        if self._update_worker is worker:
+            self._update_worker = None
+        worker.deleteLater()
+
+    def _on_update_found(self, release):
+        self._pending_update = release
+        self._offer_update_when_idle()
+
+    def _is_idle(self) -> bool:
+        """Nothing the user is doing would be disturbed by a question (or interrupted by a restart)."""
+        return not (self._recording or self._busy or self._settings_open or self._choosing_files or self._quitting
+                    or self._offering_update or self._file_worker is not None)
+
+    def _offer_update_when_idle(self):
+        if (self._pending_update is None and self._ready_update is None) or not self._is_idle():
+            return                              # asked again when the state changes (_refresh_state)
+        if not self.isVisible():                # in the tray: a note now, the question when the window is opened
+            release = self._ready_update[0] if self._ready_update else self._pending_update
+            if self._tray_available and self._update_note_for != release.tag:
+                self._update_note_for = release.tag
+                self.tray.showMessage(APP_NAME, f"SpeTte {release.version} is available. Open SpeTte to update.",
+                                      QSystemTrayIcon.MessageIcon.Information, 5000)
+            return
+        if self._ready_update is not None:
+            self._offer_install()
+        else:
+            self._offer_update()
+
+    def _offer_update(self):
+        from spette import updater
+        release, self._pending_update = self._pending_update, None
+        kind = updater.install_kind()
+        asset = updater.asset_for(release, kind)
+        self._offering_update = True
+        try:
+            choice = self._ask_update(release, asset, kind)
+        finally:
+            self._offering_update = False
+        if choice == "update" and asset is not None:
+            self._download_update(release, asset)
+        elif choice == "update":
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl(release.page_url))
+        elif choice == "skip":
+            self.settings.stt.update_skipped = release.version
+            self.settings.save()
+            self.statusBar().showMessage(f"SpeTte {release.version} will not be offered again (newer versions will).",
+                                         6000)
+        else:
+            self.statusBar().showMessage("Update postponed. Settings > Check now offers it again.", 5000)
+
+    def _ask_update(self, release, asset, kind) -> str:
+        """'update', 'later' or 'skip'."""
+        from spette import updater
+        from spette.version import __version__
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Update available")
+        box.setText(f"SpeTte {release.version}{' (beta)' if release.beta else ''} is available. "
+                    f"You have {__version__}.")
+        if asset is not None:
+            box.setInformativeText(f"Update now downloads it ({asset.size // (1024 * 1024)} MB) from GitHub, checks "
+                                   "it and asks before it restarts SpeTte to install it. You can keep working "
+                                   "meanwhile.")
+        else:
+            box.setInformativeText(f"This copy is {updater.describe_kind(kind)}, so it cannot install the update "
+                                   "itself. Open the download page to get the new version.")
+        if release.notes:
+            box.setDetailedText(release.notes[:4000])
+        update = box.addButton("Update now" if asset is not None else "Open download page",
+                               QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        skip = box.addButton("Skip this version", QMessageBox.ButtonRole.DestructiveRole)
+        box.exec()
+        clicked = box.clickedButton()
+        return "update" if clicked is update else "skip" if clicked is skip else "later"
+
+    def _download_update(self, release, asset):
+        from spette.workers import UpdateDownloadWorker
+        worker = UpdateDownloadWorker(asset)
+        worker.progress.connect(
+            lambda share, v=release.version: self.statusBar().showMessage(f"Downloading SpeTte {v}: {share}%"))
+        worker.done.connect(lambda path, r=release: self._on_update_downloaded(r, path))
+        worker.error.connect(lambda message: self.statusBar().showMessage(f"❌ {message}", 10000))
+        worker.finished.connect(lambda w=worker: self._on_update_download_finished(w))
+        self._update_download = worker
+        self.statusBar().showMessage(f"Downloading SpeTte {release.version}...")
+        worker.start()
+
+    def _on_update_downloaded(self, release, path):
+        self._ready_update = (release, path)
+        self.statusBar().showMessage(f"SpeTte {release.version} is downloaded and checked.", 5000)
+
+    def _on_update_download_finished(self, worker):
+        if self._update_download is worker:
+            self._update_download = None
+        worker.deleteLater()
+        self._offer_update_when_idle()
+
+    def _offer_install(self):
+        from spette import updater
+        release, path = self._ready_update
+        self._ready_update = None
+        self._offering_update = True
+        try:
+            restart = self._ask_install(release)
+        finally:
+            self._offering_update = False
+        if not restart:
+            updater.discard(path)
+            self.statusBar().showMessage("The update was not installed. Settings > Check now offers it again.", 6000)
+            return
+        if not self._is_idle():                 # a recording started (shortcut, tray) while the question was open
+            self._ready_update = (release, path)
+            self.statusBar().showMessage("The update installs when the current work is finished.", 6000)
+            return
+        self._save_text_for_restart()
+        try:
+            updater.install(path, updater.install_kind())
+        except updater.UpdateError as e:
+            self._restore_file().unlink(missing_ok=True)
+            self.statusBar().showMessage(f"❌ {e}", 12000)
+            return
+        self.logger.info(f"Installing the update to {release.version}")
+        self.quit_app()                         # the installer (or the new AppImage) starts SpeTte again
+
+    def _ask_install(self, release) -> bool:
+        answer = QMessageBox.question(
+            self, "Install the update?",
+            f"SpeTte {release.version} is downloaded and checked. Restart SpeTte now to install it?\n\n"
+            "The text in the window is kept.")
+        return answer == QMessageBox.StandardButton.Yes
+
     # ------------------------------------------------------ GPU libraries
     def _offer_gpu_libraries(self, audio_data) -> bool:
         """Offer (once) the one-time NVIDIA library download. True when a download was started."""
@@ -725,8 +973,8 @@ class MainWindow(QMainWindow):
             if self._recording_thread:
                 self._recording_thread.stop_recording()
         self._file_queue.clear()
-        stop_workers([self._recording_thread, self._transcription_worker, self._file_worker, self._cuda_worker],
-                     2000)
+        stop_workers([self._recording_thread, self._transcription_worker, self._file_worker, self._cuda_worker,
+                      self._update_worker, self._update_download], 2000)
         self.settings.set_geometry(self.saveGeometry())
         super().closeEvent(event)
         QApplication.quit()

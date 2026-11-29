@@ -22,6 +22,24 @@ def install_excepthook() -> None:
     sys.excepthook = hook
 
 
+def wait_for_previous(timeout: float = 20.0) -> None:
+    """After an update the new SpeTte is started while the old one is still quitting (SPETTE_WAIT_PID). Without
+    waiting, the single-instance guard would find the old one, ask it to show its window and end."""
+    import time
+    text = os.environ.pop("SPETTE_WAIT_PID", "")
+    if not text.isdigit() or os.name != "posix":
+        return
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(int(text), 0)               # signal 0: only asks whether the process still exists
+        except ProcessLookupError:
+            return
+        except OSError:                         # exists but is not ours, or cannot be asked: do not wait
+            return
+        time.sleep(0.2)
+
+
 def main(argv=None) -> int:
     ensure_streams()
     argv = list(sys.argv if argv is None else argv)
@@ -38,6 +56,7 @@ def main(argv=None) -> int:
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)    # the window may be hidden in the tray; closing it for real quits
 
+    wait_for_previous()
     from spette.single_instance import SingleInstance
     try:
         user = getpass.getuser()

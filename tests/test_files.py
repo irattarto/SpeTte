@@ -339,3 +339,33 @@ def test_a_second_file_dialog_does_not_open_on_top_of_the_first(window, monkeypa
     monkeypatch.setattr(main_window.QFileDialog, "getOpenFileNames", dialog)
     window.choose_files()
     assert opened == [True] and not window._choosing_files
+
+
+def test_files_detect_their_language_unless_asked_otherwise(app, settings, monkeypatch):
+    from spette import workers
+    from spette.main_window import MainWindow
+    languages = []
+
+    def factory(path, language, *args, **kwargs):
+        languages.append(language)
+        return FakeWorker()
+    monkeypatch.setattr(workers, "FileTranscriptionWorker", factory)
+    window = MainWindow(settings)
+    window.transcribe_files(["english-meeting.webm"])                # default: detect it
+    window._file_worker.finish()
+    settings.stt.file_language = "same"
+    window.transcribe_files(["dictation.mp3"])
+    assert languages == [None, "hu-HU"]
+
+
+def test_detection_reaches_whisper(app, tmp_path, fake_whisper, monkeypatch):
+    from spette.workers import FileTranscriptionWorker
+    seen = {}
+    real = local_stt.transcribe_file
+
+    def spy(audio, plan, language="unset", **kwargs):
+        seen["language"] = language
+        return real(audio, plan, language=language, **kwargs)
+    monkeypatch.setattr(local_stt, "transcribe_file", spy)
+    _run(FileTranscriptionWorker(str(make_media(tmp_path / "a.wav")), None))
+    assert seen["language"] is None and local_stt.normalize_language(None) is None
