@@ -132,7 +132,8 @@ def test_a_file_becomes_a_headed_transcript(app, tmp_path, fake_whisper):
     results, errors = _run(worker)
     assert errors == [] and results == ["--- meeting.webm (00:00:02) ---\n[00:00:00] Good morning.\n"
                                         "[00:00:02] Shall we start?"]
-    assert isinstance(fake_whisper["audio"], np.ndarray) and 50 in progress and progress[-1] == 100
+    assert isinstance(fake_whisper["audio"], np.ndarray) and progress[-1] == 100
+    assert any(45 <= p <= 55 for p in progress)      # halfway (the stated length includes encoder padding)
 
 
 def test_a_file_without_speech_or_sound_gives_a_reason(app, tmp_path, fake_whisper):
@@ -369,3 +370,67 @@ def test_detection_reaches_whisper(app, tmp_path, fake_whisper, monkeypatch):
     monkeypatch.setattr(local_stt, "transcribe_file", spy)
     _run(FileTranscriptionWorker(str(make_media(tmp_path / "a.wav")), None))
     assert seen["language"] is None and local_stt.normalize_language(None) is None
+
+
+# --- long files: piece by piece ------------------------------------------------------------------------------------
+def make_gapped_wav(path, seconds, gaps):
+    """A tone with silent gaps (start, end in seconds), as a 16 kHz WAV."""
+    import wave
+    rate = 16000
+    t = np.arange(int(rate * seconds)) / rate
+    signal = np.sin(2 * np.pi * 300 * t) * 8000
+    for start, end in gaps:
+        signal[int(start * rate):int(end * rate)] = 0
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(signal.astype(np.int16).tobytes())
+    return path
+
+
+def test_pieces_cover_the_whole_file_and_end_in_quiet_moments(tmp_path):
+    path = make_gapped_wav(tmp_path / "talk.wav", 7.0, gaps=[(1.45, 1.75), (3.2, 3.5)])
+    pieces = list(local_stt.iter_file_chunks(path, chunk_seconds=2))       # search window: the last second
+    starts = [start for start, _ in pieces]
+    assert 1.45 < starts[1] < 1.75 and 3.2 < starts[2] < 3.5                 # cut in the silences, not in the tone
+    joined = np.concatenate([samples for _, samples in pieces])
+    whole = local_stt.decode_file(path)
+    assert len(joined) == len(whole) and np.array_equal(joined, whole)      # nothing lost, nothing twice
+    for (start, samples), (next_start, _) in zip(pieces, pieces[1:]):
+        assert abs(start + len(samples) / 16000 - next_start) < 1e-9
+
+
+def test_the_stated_length_of_a_file(tmp_path):
+    assert abs(local_stt.media_duration(make_gapped_wav(tmp_path / "a.wav", 3.0, [])) - 3.0) < 0.05
+    assert abs(local_stt.media_duration(make_media(tmp_path / "jitsi.webm", "libopus", "libvpx", seconds=2.0))
+               - 2.0) < 0.2
+    assert local_stt.media_duration(tmp_path / "missing.mp3") == 0.0
+
+
+def test_a_long_file_is_transcribed_in_pieces_with_continuous_times_and_one_language(app, tmp_path, monkeypatch):
+    from spette.workers import FileTranscriptionWorker
+    path = make_gapped_wav(tmp_path / "meeting.wav", 7.0, gaps=[(1.45, 1.75), (3.2, 3.5), (5.1, 5.4)])
+    real = local_stt.iter_file_chunks
+    monkeypatch.setattr(local_stt, "iter_file_chunks", lambda p, **kw: real(p, chunk_seconds=2, **kw))
+    monkeypatch.setattr(local_stt, "resolve_plan", lambda model, device: local_stt.Plan("small", "cpu", "int8"))
+    calls = []
+
+    def transcribe(samples, plan, language=None, report=None, progress=None, **kwargs):
+        calls.append(language)
+        if len(calls) == 1:                                      # the first piece: no speech, no language yet
+            report["language"] = "ja"
+            return [], plan
+        report["language"] = language or "en"
+        if progress:
+            progress(1.0)
+        return [Segment(0.1, 0.5, f"piece {len(calls)}")], plan
+    monkeypatch.setattr(local_stt, "transcribe_file", transcribe)
+    worker = FileTranscriptionWorker(str(path), None, timestamps=True)
+    progress = []
+    worker.progress.connect(progress.append)
+    results, errors = _run(worker)
+    assert errors == [] and len(calls) == 4
+    assert calls == [None, None, "en", "en"]                     # detected from the first piece with speech, kept
+    lines = results[0].splitlines()
+    assert lines[0] == "--- meeting.wav (00:00:07) ---"
+    assert [line.split("]")[0] for line in lines[1:]] == ["[00:00:01", "[00:00:03", "[00:00:05"]   # offsets added
+    assert progress == sorted(progress) and progress[-1] == 100

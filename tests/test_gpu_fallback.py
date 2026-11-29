@@ -153,3 +153,31 @@ def test_download_now_does_not_load_the_model(app, monkeypatch):
     worker.done.connect(lambda: done.append(True))
     worker.run()
     assert fetched == ["medium"] and done == [True]
+
+
+def test_the_language_whisper_used_is_reported(monkeypatch):
+    class Detecting(FakeModel):
+        def transcribe(self, audio, **kwargs):
+            segments, info = super().transcribe(audio, **kwargs)
+            info.language = kwargs.get("language") or "de"
+            return segments, info
+    _models(monkeypatch, {"cpu": Detecting()})
+    report = {}
+    local_stt.transcribe_file(_silence(), Plan("small", "cpu", "int8"), None, report=report)
+    assert report["language"] == "de"
+
+
+def test_word_timing_gives_each_line_the_time_of_its_first_word(monkeypatch):
+    seen = {}
+
+    class Timed(FakeModel):
+        def transcribe(self, audio, **kwargs):
+            seen["word_timestamps"] = kwargs.get("word_timestamps")
+            words = [SimpleNamespace(start=2.4, end=2.9), SimpleNamespace(start=3.0, end=3.6)]
+            segment = SimpleNamespace(start=1.0, end=4.0, text="hello there", no_speech_prob=0.0, words=words)
+            return iter([segment]), SimpleNamespace(duration=5)
+    _models(monkeypatch, {"cpu": Timed()})
+    segments, _ = local_stt.transcribe_file(_silence(), Plan("small", "cpu", "int8"), "en", word_timing=True)
+    assert seen["word_timestamps"] is True and (segments[0].start, segments[0].end) == (2.4, 3.6)
+    segments, _ = local_stt.transcribe_file(_silence(), Plan("small", "cpu", "int8"), "en")   # dictation
+    assert seen["word_timestamps"] is False and (segments[0].start, segments[0].end) == (1.0, 4.0)

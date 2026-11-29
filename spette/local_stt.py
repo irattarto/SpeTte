@@ -293,18 +293,14 @@ class AudioFileError(Exception):
     """A file that cannot be transcribed; the text can be shown to the user as is."""
 
 
-def decode_file(path, should_stop: Optional[Callable[[], bool]] = None,
-                progress: Optional[Callable[[float], None]] = None, report: Optional[dict] = None):
-    """The sound of an audio or video file as 16 kHz mono float32 (what Whisper takes).
+CHUNK_SECONDS = 15 * 60       # a long file is transcribed in pieces of about this length: memory stays the same
+CUT_SEARCH_SECONDS = 20       # a piece ends at the quietest moment of its last seconds, never inside a word
+QUIET_WINDOW_SECONDS = 0.4
 
-    Anything FFmpeg (bundled with PyAV) reads works: MP3, WAV, M4A, OGG, Opus, FLAC, and the sound of MP4, MKV,
-    MOV, AVI and WEBM videos (Jitsi saves WEBM and MP4). Only the sound is decoded, never the picture. Raises
-    AudioFileError with a readable reason, or TranscriptionCancelled. When a damaged file could only be read up
-    to some point, what was read is returned and ``report['cut']`` is set, so the caller can say so.
-    """
+
+def _open_audio(path):
+    """(container, its first audio stream), or AudioFileError with a readable reason."""
     import av
-    import numpy as np
-    from av.audio.resampler import AudioResampler
     try:
         container = av.open(str(path))
     except FileNotFoundError:
@@ -312,33 +308,116 @@ def decode_file(path, should_stop: Optional[Callable[[], bool]] = None,
     except (av.error.FFmpegError, OSError, ValueError) as e:
         logger.warning(f"Cannot open a {Path(str(path)).suffix} file: {type(e).__name__}")   # no path in the log
         raise AudioFileError("SpeTte cannot read this file: it is not audio or video, or it is damaged.")
-    chunks = []
+    if not container.streams.audio:
+        container.close()
+        raise AudioFileError("The file has no sound track.")
+    return container, container.streams.audio[0]
+
+
+def media_duration(path) -> float:
+    """The length of a file's sound in seconds (0.0 when unknown). Recordings saved by a browser (Jitsi's WEBM)
+    often state no length: then the packets are counted without decoding them, which is quick."""
+    import av
+    try:
+        container, stream = _open_audio(path)
+    except AudioFileError:
+        return 0.0
     with container:
-        if not container.streams.audio:
-            raise AudioFileError("The file has no sound track.")
-        stream = container.streams.audio[0]
+        if container.duration:
+            return float(container.duration) / av.time_base
+        if stream.duration and stream.time_base:
+            return float(stream.duration * stream.time_base)
+        end = 0.0
+        try:
+            for packet in container.demux(stream):
+                if packet.pts is not None and packet.time_base is not None:
+                    end = max(end, float((packet.pts + (packet.duration or 0)) * packet.time_base))
+        except av.error.FFmpegError:
+            pass
+        return end
+
+
+def _quiet_cut(samples, end: int, search: int) -> int:
+    """Where to end a piece: the middle of the quietest short window in the ``search`` samples before ``end``."""
+    import numpy as np
+    window = int(QUIET_WINDOW_SECONDS * WHISPER_RATE)
+    start = max(0, end - search)
+    region = samples[start:end].astype(np.float32)
+    if len(region) <= window:
+        return end
+    hop = window // 4
+    energy = np.convolve(region * region, np.ones(window, dtype=np.float32), mode='valid')[::hop]
+    return start + int(np.argmin(energy)) * hop + window // 2
+
+
+def iter_file_chunks(path, chunk_seconds: Optional[float] = CHUNK_SECONDS,
+                     should_stop: Optional[Callable[[], bool]] = None, report: Optional[dict] = None):
+    """The sound of an audio or video file in pieces: yields (start in seconds, 16 kHz mono float32 samples).
+
+    Only one piece is in memory at a time, so a file of ten hours needs no more memory than one of fifteen
+    minutes. Each piece ends at the quietest moment of its last CUT_SEARCH_SECONDS; nothing is lost or repeated
+    between pieces. ``chunk_seconds=None`` gives the whole file as one piece.
+
+    Anything FFmpeg (bundled with PyAV) reads works: MP3, WAV, M4A, OGG, Opus, FLAC, and the sound of MP4, MKV,
+    MOV, AVI and WEBM videos (Jitsi saves WEBM and MP4). Only the sound is decoded, never the picture. Raises
+    AudioFileError with a readable reason, or TranscriptionCancelled. When a damaged file could only be read up
+    to some point, what was read is given and ``report['cut']`` is set, so the caller can say so.
+    """
+    import av
+    import numpy as np
+    from av.audio.resampler import AudioResampler
+    container, stream = _open_audio(path)
+    size = int(chunk_seconds * WHISPER_RATE) if chunk_seconds else 0
+    search = min(int(CUT_SEARCH_SECONDS * WHISPER_RATE), size // 2) if size else 0
+    buffered, count, offset, anything = [], 0, 0, False
+
+    def piece(samples):
+        out = samples.astype(np.float32)
+        out *= 1.0 / 32768.0                    # in place: no second full-size copy
+        return offset / WHISPER_RATE, out
+
+    with container:
         stream.thread_type = 'AUTO'
-        total = float(container.duration or 0) / av.time_base if container.duration else 0.0
         resampler = AudioResampler(format='s16', layout='mono', rate=WHISPER_RATE)
         try:
             for frame in container.decode(stream):
                 if should_stop and should_stop():
                     raise TranscriptionCancelled()
                 for out in resampler.resample(frame):
-                    chunks.append(out.to_ndarray().reshape(-1))
-                if progress and total and frame.time is not None:
-                    progress(min(float(frame.time) / total, 1.0))
+                    data = out.to_ndarray().reshape(-1)
+                    buffered.append(data)
+                    count += len(data)
+                    anything = True
+                while size and count >= size:         # (a loop: one decoded block could hold several pieces)
+                    samples = np.concatenate(buffered)
+                    buffered = None                   # the small blocks go: only the joined copy stays
+                    cut = _quiet_cut(samples, size, search)
+                    start, part = piece(samples[:cut])
+                    rest = samples[cut:].copy()       # not a view: the joined piece can be freed
+                    del samples
+                    yield start, part
+                    del part
+                    offset += cut
+                    buffered, count = [rest], len(rest)
         except av.error.FFmpegError as e:            # a damaged end: keep what was read so far
             logger.warning(f"Decoding stopped early: {type(e).__name__}")
-            if not chunks:
+            if not anything:
                 raise AudioFileError("SpeTte cannot read the sound of this file: it seems to be damaged.")
             if report is not None:
                 report['cut'] = True
         for out in resampler.resample(None):
-            chunks.append(out.to_ndarray().reshape(-1))
-    if not chunks:
-        return np.zeros(0, dtype=np.float32)
-    return np.concatenate(chunks).astype(np.float32) / 32768.0
+            buffered.append(out.to_ndarray().reshape(-1))
+    if buffered:
+        samples = np.concatenate(buffered)
+        if len(samples):
+            yield piece(samples)
+
+
+def decode_file(path, should_stop: Optional[Callable[[], bool]] = None, report: Optional[dict] = None):
+    """The whole sound of a file at once (16 kHz mono float32). Long files go through iter_file_chunks instead."""
+    import numpy as np
+    pieces = [samples for _, samples in iter_file_chunks(path, None, should_stop, report)]
+    return pieces[0] if pieces else np.zeros(0, dtype=np.float32)
 
 
 def _decode_audio_compat(path: str):
@@ -368,8 +447,10 @@ def pcm16_to_whisper(pcm: bytes, rate: int):
 def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                     progress: Optional[Callable[[float], None]] = None,
                     status: Optional[Callable[[str], None]] = None,
-                    should_stop: Optional[Callable[[], bool]] = None) -> Tuple[List[Segment], Plan]:
+                    should_stop: Optional[Callable[[], bool]] = None,
+                    report: Optional[dict] = None, word_timing: bool = False) -> Tuple[List[Segment], Plan]:
     """Transcribe an audio file (a path) or 16 kHz mono samples (a NumPy array). Returns (segments, plan used).
+    ``report['language']`` gets the language Whisper used (the detected one when ``language`` is None).
 
     A failed GPU run is tried again on the CPU; the returned plan tells the caller what happened. The GPU is
     only given up for the session when the CPU then succeeds: an error both share (no internet for the model
@@ -393,6 +474,7 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                         audio[0], language=language, beam_size=5, vad_filter=vad,
                         vad_parameters={'min_silence_duration_ms': 500} if vad else None,
                         condition_on_previous_text=False,  # avoids repeated-text loops in long recordings
+                        word_timestamps=word_timing,       # timecodes from the words themselves (more exact)
                     )
                 try:
                     return run()
@@ -409,6 +491,8 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                 logger.warning(f"Voice-activity filter unavailable ({vad_error}); transcribing without it")
                 iterator, info = start(False)
             duration = max(float(getattr(info, 'duration', 0) or 0), 1.0)
+            if report is not None:
+                report['language'] = getattr(info, 'language', None)
             for seg in iterator:
                 if should_stop and should_stop():
                     raise TranscriptionCancelled()
@@ -416,7 +500,9 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                 if text and is_probably_noise(seg):
                     logger.info("Dropped a segment that is probably not speech")
                 elif text:
-                    segments.append(Segment(float(seg.start), float(seg.end), text))
+                    words = getattr(seg, 'words', None) if word_timing else None
+                    begin, end = (words[0].start, words[-1].end) if words else (seg.start, seg.end)
+                    segments.append(Segment(float(begin), float(end), text))
                 if progress:
                     progress(min(float(seg.end) / duration, 1.0))
             if gpu_error is not None:

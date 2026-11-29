@@ -14,6 +14,7 @@ A small speech-to-text program for Windows and Linux. One window with a text box
 
 - Formats: MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, AIFF, and the sound of MP4, WEBM, MKV, MOV, AVI, WMV and other videos. Jitsi recordings work: saved in the browser they are WEBM, from a Jitsi server MP4.
 - Files are always transcribed locally with Whisper (Google accepts at most a minute), with the model and compute device of local recognition. Nothing is sent anywhere.
+- Long files are read and transcribed in pieces of about 15 minutes, each ending at a quiet moment, so a file of ten hours needs no more memory than one of fifteen minutes (about 100 MB for the sound, plus the model). Timecodes run on across the pieces; with timestamps on they come from the words themselves, within about a second.
 - **Language of files** (Settings): by default Whisper detects it from the first 30 seconds of speech, so a meeting in another language is written in that language. It can also use the language chosen for recordings.
 - The text is added to the box under a line with the file's name and length. With **timestamps** (Settings, on by default) every line starts with its time, such as `[00:01:15]`; without them the text comes in paragraphs, a new one after a pause.
 - Speakers are not told apart.

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Long files no longer need memory in proportion to their length**: a file is read and transcribed in pieces of about 15 minutes, each ending at the quietest moment of its last 20 seconds (never inside a word), with the timecodes running on across the pieces. Measured: a 1-hour file needed 673 MB just for its sound, now 84 MB, the same for 2 hours. The progress bar follows the whole file (also for browser recordings such as Jitsi's, which state no length), and a detected language is taken from the first piece with speech and kept for the rest.
+- **Timecodes in file transcripts are more exact**: with timestamps on, each line gets the time of its first word (Whisper's word timing) instead of Whisper's estimate for the whole line, which could be 2–3 seconds off. Measured on a test recording: the largest error went from 3 s to under 1 s.
+
 ## [0.6.0-beta.2] - 2026-11-29
 
 Versions before this one cannot update themselves: install this one by hand once, later versions are offered by SpeTte.

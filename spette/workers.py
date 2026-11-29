@@ -161,20 +161,33 @@ class FileTranscriptionWorker(QThread):
         try:
             self.status.emit(f"Reading the sound of {name}...")
             report = {}
-            samples = local_stt.decode_file(self.path, should_stop=self.isInterruptionRequested, report=report)
-            duration = len(samples) / local_stt.WHISPER_RATE
-            if duration < 0.5:
-                raise _UserMessage(f"{name} has no sound to transcribe.")
+            total = local_stt.media_duration(self.path)        # for the progress bar (0.0 when unknown)
             plan = local_stt.resolve_plan(self.whisper_model, self.whisper_device)
-            self.status.emit(f"Transcribing {name} ({transcript.timestamp(duration)}) locally with "
-                             f"{plan.describe()}...")
-            self.logger.info(f"File transcription started: {os.path.splitext(name)[1]} file, {duration:.0f} s, "
+            self.logger.info(f"File transcription started: {os.path.splitext(name)[1]} file, {total:.0f} s, "
                              f"plan={plan.model}/{plan.device}/{plan.compute_type}")
             started = time.monotonic()
-            segments, used = local_stt.transcribe_file(
-                samples, plan, language=self.language, status=self.status.emit,
-                progress=lambda share: self.progress.emit(int(share * 100)),
-                should_stop=self.isInterruptionRequested)
+            language, segments, duration, used = self.language, [], 0.0, plan
+            # piece by piece: memory stays that of one piece (about 15 minutes) however long the file is
+            for start, samples in local_stt.iter_file_chunks(self.path, should_stop=self.isInterruptionRequested,
+                                                             report=report):
+                length = len(samples) / local_stt.WHISPER_RATE
+                duration = start + length
+                if length < 0.3:
+                    continue
+                where = f" at {transcript.timestamp(start)} of {transcript.timestamp(total)}" if total > \
+                    local_stt.CHUNK_SECONDS else f" ({transcript.timestamp(total or length)})"
+                self.status.emit(f"Transcribing {name}{where} locally with {plan.describe()}...")
+                info = {}
+                pieces, used = local_stt.transcribe_file(
+                    samples, plan, language=language, status=self.status.emit,
+                    progress=lambda share, s=start, n=length: self._progress(s + share * n, total),
+                    should_stop=self.isInterruptionRequested, report=info, word_timing=self.timestamps)
+                if language is None and pieces and info.get('language'):
+                    language = info['language']     # detected once, from the first piece with speech, then kept
+                segments += [local_stt.Segment(p.start + start, p.end + start, p.text) for p in pieces]
+                del samples                         # the next piece is decoded only after this one is gone
+            if duration < 0.5:
+                raise _UserMessage(f"{name} has no sound to transcribe.")
             elapsed = time.monotonic() - started
             self.logger.info(f"File transcription finished in {elapsed:.0f} s on {used.device}")
             if self.isInterruptionRequested():
@@ -201,6 +214,10 @@ class FileTranscriptionWorker(QThread):
             self.logger.error(f"File transcription failed: {type(e).__name__}\n{where}")
             reason = str(e)[:240] if isinstance(e, RuntimeError) else describe_error(e)
             self.error.emit(f"{name}: transcription failed: {reason}")
+
+    def _progress(self, position: float, total: float) -> None:
+        if total > 0:
+            self.progress.emit(int(min(position / total, 1.0) * 100))
 
 
 class UpdateCheckWorker(QThread):
