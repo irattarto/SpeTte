@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0-beta.4] - 2026-11-29
+
 ### Added
 - **File transcripts are saved at once** as text files (`<file name> - transcript <date> <time>.txt`, never overwriting one) in `Documents\SpeTte transcripts`. The new **📁** button next to Transcribe file and the tray menu open the folder; Settings can choose another folder or switch saving off.
 
