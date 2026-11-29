@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.6.0-beta.2] - 2026-11-29
+
+Versions before this one cannot update themselves: install this one by hand once, later versions are offered by SpeTte.
+
+### Added
+- **Updates from GitHub**: at the first start SpeTte asks once whether it may look for new versions (nothing is contacted before the answer). Then it looks 20 seconds after it starts and once a day, for stable releases only (default) or beta releases too (Settings > Window and shortcut > Updates, with **Check now**). It asks first (**Update now**, **Later**, **Skip this version**, with the release notes), never during a recording or a transcription, and notes it in the tray when hidden. The Windows installer version and the AppImage download the update, check its size and SHA-256 checksum against GitHub's, ask before restarting (again later if a recording started meanwhile), install it and start again, with the text in the window kept. On Windows the setup starts only once SpeTte has quit. Portable copies and source checkouts get the download page.
+- **Language of files**: Whisper detects the language of each file by default (a meeting in another language is no longer forced into the recording language); Settings can keep the recording language instead.
+
+### Changed
+- `spette/version.py` holds the full release name (`0.6.0-beta.2`), so a beta knows it is a beta; the build requires the release tag to be exactly that version.
+- The Windows installer can run as an update: with `/RESTARTAPP=1` it starts SpeTte again after a silent install, and it closes a running SpeTte first. The build tests exactly that: a silent update over a running SpeTte.
+
+### Fixed
+- A test that should simulate a slow model download made a real 3 GB download in its throwaway process (it still replaced the function that "Download now" no longer calls).
+
 ## [0.6.0-beta.1] - 2026-11-29
 
 ### Added
