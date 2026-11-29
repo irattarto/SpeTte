@@ -281,7 +281,14 @@ class Segment:
 
 
 WHISPER_RATE = 16000       # Whisper listens at 16 kHz, mono
-BATCH_SIZE = {'cuda': 8, 'cpu': 4}     # windows decoded together in the batched mode (files)
+def batch_size(device: str) -> int:
+    """How many 30-second windows are decoded together in the batched mode (files). On the CPU only 2, so that
+    progress and Cancel react within a minute or so; on a graphics card as many as its memory comfortably holds."""
+    if device != 'cuda':
+        return 2
+    hardware = cached_hardware()
+    vram = hardware.vram_mb if hardware else 0
+    return 8 if vram >= 8000 else 4 if vram >= 6000 else 2
 NO_SPEECH_LIMIT = 0.6      # Whisper's own estimate that a segment is not speech; above it the text is made up
 
 
@@ -464,7 +471,10 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
     cpu_plan = Plan(plan.model, 'cpu', 'int8')
     attempts = [plan] if plan.device == 'cpu' else [cpu_plan] if _cuda_broken else [plan, cpu_plan]
     gpu_error: Optional[Exception] = None
-    for number, attempt in enumerate(attempts, 1):
+    single = False                      # the batched mode ran out of graphics memory: one window at a time
+    queue = list(attempts)
+    while queue:
+        attempt = queue.pop(0)
         try:
             model = load_model(attempt, status)
             segments: List[Segment] = []
@@ -481,7 +491,7 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
                         # long stretches without any, and those are then cut hard at 30 s)
                         return BatchedInferencePipeline(model=model).transcribe(
                             audio[0], language=language, beam_size=5, vad_filter=True,
-                            word_timestamps=word_timing, batch_size=BATCH_SIZE.get(attempt.device, 4))
+                            word_timestamps=word_timing, batch_size=1 if single else batch_size(attempt.device))
                     return model.transcribe(
                         audio[0], language=language, beam_size=5, vad_filter=vad,
                         vad_parameters={'min_silence_duration_ms': 500} if vad else None,
@@ -525,7 +535,16 @@ def transcribe_file(path, plan: Plan, language: Optional[str] = 'hu',
         except TranscriptionCancelled:
             raise
         except Exception as e:
-            if attempt.device == 'cuda' and number < len(attempts):
+            if batched and attempt.device == 'cuda' and not single and 'out of memory' in str(e).lower():
+                # several windows at once did not fit: the same card again with one at a time (the card is fine,
+                # so it must not be given up for the whole session)
+                single = True
+                queue.insert(0, attempt)
+                logger.warning("The graphics memory was too small for several windows at once; one at a time")
+                if status:
+                    status("The graphics card's memory was too small for the faster mode; going on more slowly...")
+                continue
+            if attempt.device == 'cuda' and queue:
                 gpu_error = e
                 logger.warning(f"GPU transcription failed ({e}); trying the CPU")
                 clear_cache()

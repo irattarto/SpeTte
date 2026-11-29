@@ -181,3 +181,34 @@ def test_word_timing_gives_each_line_the_time_of_its_first_word(monkeypatch):
     assert seen["word_timestamps"] is True and (segments[0].start, segments[0].end) == (2.4, 3.6)
     segments, _ = local_stt.transcribe_file(_silence(), Plan("small", "cpu", "int8"), "en")   # dictation
     assert seen["word_timestamps"] is False and (segments[0].start, segments[0].end) == (1.0, 4.0)
+
+
+def test_too_little_graphics_memory_for_batches_retries_on_the_card_one_at_a_time(monkeypatch, gpu_plan):
+    sizes = []
+
+    class Batched:
+        def __init__(self, model):
+            pass
+
+        def transcribe(self, audio, batch_size=8, **kwargs):
+            sizes.append(batch_size)
+            if batch_size > 1:
+                def boom():
+                    raise RuntimeError("CUDA failed with error out of memory")
+                    yield
+                return boom(), SimpleNamespace(duration=1, language="en")
+            return iter([SimpleNamespace(start=0, end=1, text="ok", no_speech_prob=0.0, words=[])]), \
+                SimpleNamespace(duration=1, language="en")
+    import faster_whisper
+    monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", Batched)
+    loaded = _models(monkeypatch, {"cuda": FakeModel(), "cpu": FakeModel()})
+    segments, used = local_stt.transcribe_file(_silence(), gpu_plan, "en", batched=True)
+    assert used.device == "cuda" and sizes[-1] == 1 and sizes[0] > 1        # stayed on the card
+    assert not local_stt._cuda_broken and loaded == ["cuda", "cuda"]
+
+
+def test_batch_sizes_follow_the_graphics_memory(monkeypatch):
+    for vram, expected in ((12000, 8), (6144, 4), (4096, 2)):
+        monkeypatch.setattr(local_stt, "cached_hardware", lambda v=vram: local_stt.Hardware(vram_mb=v))
+        assert local_stt.batch_size("cuda") == expected
+    assert local_stt.batch_size("cpu") == 2                                  # progress and Cancel stay quick

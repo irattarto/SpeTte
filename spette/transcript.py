@@ -33,15 +33,24 @@ def timestamp(seconds: float) -> str:
     return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
-SENTENCE_ENDS = (".", "?", "!", "…")
+SENTENCE_ENDS = (".", "?", "!", "…", "。", "？", "！")      # the last three: Japanese and Chinese
+COMMAS = (",", ";", ":", "、", "，", "；")
+# a word ending with a full stop that is not a sentence end: titles and common abbreviations (English, German,
+# Hungarian, Spanish...); single letters ("z. B.", "J. K. Rowling") and ordinals ("2024.") are handled apart.
+# Words that often end a sentence ("etc.", "stb.", "usw.", "No.") are left out on purpose.
+ABBREVIATIONS = frozenset({
+    "dr", "prof", "mr", "mrs", "ms", "jr", "sr", "st", "vs", "approx", "dept", "fig",
+    "bzw", "ca", "ggf", "evtl", "inkl", "nr", "vgl", "bspw", "hr", "fr",
+    "pl", "kb", "ill", "ún", "vö", "ld", "sz", "id", "ifj", "özv", "ny", "u",
+    "sra", "srta", "dra", "ud", "uds", "pág",
+})
 LONG_LINE = 12.0           # a long sentence: a new line at the next comma after this many seconds
 LONGEST_LINE = 25.0        # ... and at the latest after this many (lines stay readable, like subtitles)
-SENTENCE_LINE_CHARS = 80   # a sentence end followed by a lowercase word: a new line once the line is this long
 LONG_CHARS = 160           # the same in characters, for fast speakers: a new line at a comma after this many
 LONGEST_CHARS = 280        # ... and before a word that would make the line longer than this
 _ORDINAL = re.compile(r"^\d+\.$")          # "2024." "29." (Hungarian dates and ordinals): not a sentence end
 _CLOSERS = "\"'»”’)]"
-_OPENERS = "\"'«„“‘([–-"
+_OPENERS = "\"'«„“‘([–-¿¡「『"                # also Spanish ¿ ¡ and Japanese quotes
 
 
 def _words(segments) -> list:
@@ -56,14 +65,25 @@ def _words(segments) -> list:
     return words
 
 
+def _uncased(char: str) -> bool:
+    """A letter of a script without capitals or spaces between words (Chinese, Japanese)."""
+    return char.isalpha() and not char.isupper() and not char.islower()
+
+
 def _ends_sentence(word: str) -> bool:
     bare = word.strip().rstrip(_CLOSERS)
-    return bare.endswith(SENTENCE_ENDS) and not _ORDINAL.match(bare)
+    if not bare.endswith(SENTENCE_ENDS) or _ORDINAL.match(bare):
+        return False
+    if bare.endswith("."):
+        stem = bare[:-1]
+        if (len(stem) == 1 and stem.isalpha()) or stem.lower() in ABBREVIATIONS:
+            return False                             # "z.", "J.", "Dr.", "pl.": the sentence goes on
+    return True
 
 
 def _starts_sentence(word: str) -> bool:
     first = word.strip().lstrip(_OPENERS)[:1]
-    return first.isupper() or first.isdigit()
+    return first.isupper() or first.isdigit() or _uncased(first)
 
 
 def _lines(words, pause: float, by_sentence: bool) -> list:
@@ -73,13 +93,15 @@ def _lines(words, pause: float, by_sentence: bool) -> list:
         if current and prev is not None:
             prev_text, prev_end = prev
             length = start - line_start
-            comma = prev_text.rstrip().endswith((",", ";", ":"))
-            new_word = text[:1].isspace()                 # never between a word and its continuation
+            comma = prev_text.rstrip().endswith(COMMAS)
+            # never between a word and its continuation (no leading space); in Chinese and Japanese, which have
+            # no spaces, any character boundary will do
+            new_word = text[:1].isspace() or _uncased(text[:1])
             if (start - prev_end >= pause
-                    # a sentence end; Whisper sometimes goes on in lowercase ("publicly. and the"): then a new line
-                    # too once the line is long (ordinals such as "2024." never count as an end)
-                    or (by_sentence and _ends_sentence(prev_text) and (_starts_sentence(text)
-                                                                       or chars >= SENTENCE_LINE_CHARS))
+                    # a sentence end followed by a capital. A full stop before a lowercase word is not a line
+                    # break: in real Hungarian recordings that full stop is Whisper's mistake inside a sentence
+                    # ("a válasza. arra, hogy" for "a válasza arra, hogy"); long lines are cut at commas instead
+                    or (by_sentence and _ends_sentence(prev_text) and _starts_sentence(text))
                     or (by_sentence and comma and (length >= LONG_LINE or chars >= LONG_CHARS))
                     or (by_sentence and new_word and (length >= LONGEST_LINE
                                                       or chars + len(text) > LONGEST_CHARS))):
@@ -105,10 +127,12 @@ def format_transcript(segments: Iterable, timestamps: bool = True) -> str:
     return "\n\n".join(text for _, text in _lines(words, PARAGRAPH_PAUSE, False))
 
 
-def heading(path, duration: float, cut: bool = False) -> str:
-    """The line above a file's transcript: its name and length (and a warning when its end could not be read)."""
-    note = "; damaged, the rest could not be read" if cut else ""
-    return f"--- {Path(str(path)).name} ({timestamp(duration)}{note}) ---"
+def heading(path, duration: float, cut: bool = False, note: str = "") -> str:
+    """The line above a file's transcript: its name and length, and a warning when it is not complete (its end
+    could not be read, or the transcription stopped)."""
+    notes = (["damaged, the rest could not be read"] if cut else []) + ([note] if note else [])
+    extra = "".join(f"; {n}" for n in notes)
+    return f"--- {Path(str(path)).name} ({timestamp(duration)}{extra}) ---"
 
 
 # a heading as heading() writes it, on a line of its own

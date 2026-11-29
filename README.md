@@ -10,7 +10,7 @@ A small speech-to-text program for Windows and Linux. One window with a text box
 
 ## Audio and video files
 
-**📂 Transcribe file...** (also in the tray menu), or drop files onto the window. Several files are done one after another; a progress bar shows how far it is, and the Record button becomes **Cancel** meanwhile (the recording shortcut does not cancel a file).
+**📂 Transcribe file...** (also in the tray menu), or drop files onto the window. Several files are done one after another; a progress bar shows how far it is, and the Record button becomes **Cancel** meanwhile (the recording shortcut does not cancel a file). When a long file is cancelled or fails, the parts already finished (every 15 minutes of the file) are kept and saved, with a note in the heading where it stopped.
 
 - Formats: MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, AIFF, and the sound of MP4, WEBM, MKV, MOV, AVI, WMV and other videos. Jitsi recordings work: saved in the browser they are WEBM, from a Jitsi server MP4.
 - Files are always transcribed locally with Whisper (Google accepts at most a minute), with the model and compute device of local recognition. Nothing is sent anywhere.

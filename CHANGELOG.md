@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+- **A cancelled or failed file job no longer loses everything**: the parts already finished (every 15 minutes of the file) are kept, saved and added to the window, with "cancelled at …" or "stopped by an error at …, the rest is not transcribed" in the heading.
+- **Saving a transcript can no longer freeze the window**: it happens in the transcription's own thread (a slow or unreachable network folder used to hold the window), and before the text is handed over, so it is on disk whatever happens next.
+- **A graphics card with little memory is no longer given up for the session** because of the faster batched mode for files: it is tried again with one window at a time first. The batch size follows the card's memory; on the processor only 2 windows go together, so the progress bar and Cancel react within a minute or so.
+- **A full stop before a lowercase word no longer starts a new line.** 0.6.0-beta.4 did that on long lines, but in a real Hungarian recording it cut a sentence in two: Whisper had put a full stop inside it ("a válasza. arra, hogy"). Long lines are still cut at commas.
+- **Sentence lines in other languages**: Japanese and Chinese came out as one endless line (`。` was not known as a sentence end, and the words have no spaces between them); a Spanish question after a sentence (`Hola. ¿Qué tal?`) stayed on the same line; abbreviations and initials split a sentence ("Dr. Smith", "z. B.", "J. K. Rowling", Hungarian "pl.", "ld.").
+
 ## [0.6.0-beta.4] - 2026-11-29
 
 ### Added

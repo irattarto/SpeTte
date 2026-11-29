@@ -38,6 +38,7 @@ class MainWindow(QMainWindow):
         self._file_failures = []                # why files of the current batch could not be transcribed
         self._choosing_files = False            # the open-file dialog is showing
         self._file_text_in_window = False       # a file transcript was added (dictation then never replaces it)
+        self._file_result_received = False
         self._overwrite_warned = False          # the one-time note about that was shown for this document
         self._cuda_worker = None
         self._gpu_download_failed = False
@@ -644,15 +645,20 @@ class MainWindow(QMainWindow):
         path = self._file_queue.pop(0)
         stt = self.settings.stt
         self._whisper_idle.stop()                # the model is in use: do not unload it meanwhile
+        from spette.settings import transcript_folder
         language = None if stt.file_language == "auto" else stt.language     # None: Whisper detects it
+        folder = transcript_folder(stt) if stt.save_transcripts else None     # saved by the worker, off this thread
         worker = FileTranscriptionWorker(path, language, stt.whisper_model, stt.whisper_device,
-                                         stt.file_timestamps)
+                                         stt.file_timestamps, save_folder=folder)
         worker.status.connect(self._on_file_status)
         worker.progress.connect(self.progress_bar.setValue)
-        worker.result_ready.connect(lambda text, source=path: self._on_file_ready(text, source))
+        worker.result_ready.connect(self._on_file_ready)
+        worker.saved.connect(self._on_file_saved)
+        worker.save_failed.connect(self._on_file_save_failed)
         worker.error.connect(self._on_file_error)
         worker.finished.connect(lambda w=worker: self._on_file_finished(w))
         self._file_worker = worker
+        self._file_result_received = False      # a cancelled job may still deliver the part already finished
         self._set_busy(True)
         self.record_button.setText(CANCEL_FILE_TEXT)
         self.record_button.setEnabled(True)
@@ -670,7 +676,9 @@ class MainWindow(QMainWindow):
             return
         answer = QMessageBox.question(self, "Cancel the transcription?",
                                       "Stop transcribing the file" + (" and the queued ones" if self._file_queue
-                                                                      else "") + "? Its text so far is not kept.")
+                                                                      else "") + "?\n\nThe parts already finished "
+                                      "(every 15 minutes of the file) are kept and saved; the rest is not "
+                                      "transcribed.")
         worker = self._file_worker                  # the next file may have started while the question was open
         if answer != QMessageBox.StandardButton.Yes or worker is None:
             return
@@ -680,31 +688,22 @@ class MainWindow(QMainWindow):
         self.record_button.setText("⏳ Cancelling...")
         self.statusBar().showMessage("Cancelling...")
 
-    def _on_file_ready(self, text: str, source: str = ""):
+    def _on_file_ready(self, text: str):
         self.append_text(text)
         self._file_text_in_window = True            # from now on a dictation never replaces the window's text
-        saved = self._save_file_transcript(text, source)
+        self._file_result_received = True
         self._flash_done(False)
         if not self.isVisible() and self._tray_available:
-            self.tray.showMessage(APP_NAME, "A file's transcript was added" + (" and saved" if saved else "")
-                                  + ". Open SpeTte to see it.", QSystemTrayIcon.MessageIcon.Information, 4000)
+            self.tray.showMessage(APP_NAME, "A file's transcript was added. Open SpeTte to see it.",
+                                  QSystemTrayIcon.MessageIcon.Information, 4000)
 
-    def _save_file_transcript(self, text: str, source: str) -> bool:
-        """Every file transcript also goes into a .txt file at once, so it is never lost with the window's text."""
-        from spette.settings import transcript_folder
-        stt = self.settings.stt
-        if not stt.save_transcripts:
-            return False
-        try:
-            path = transcript.save(text, source or "recording", transcript_folder(stt))
-        except OSError as e:
-            self.logger.warning(f"A transcript could not be saved: {type(e).__name__}")
-            self.statusBar().showMessage(f"⚠ The transcript is in the window but could not be saved to the folder "
-                                         f"({type(e).__name__}). Copy it, or choose another folder in Settings.",
-                                         15000)
-            return False
-        self.statusBar().showMessage(f"✅ Transcript saved as {path.name} (📁 opens the folder).", 8000)
-        return True
+    def _on_file_saved(self, path: str):
+        from pathlib import Path
+        self.statusBar().showMessage(f"✅ Transcript saved as {Path(path).name} (📁 opens the folder).", 8000)
+
+    def _on_file_save_failed(self, reason: str):
+        self.statusBar().showMessage(f"⚠ The transcript is in the window but could not be saved to the folder "
+                                     f"({reason}). Copy it, or choose another folder in Settings.", 15000)
 
     def open_transcripts_folder(self):
         from pathlib import Path
@@ -736,7 +735,9 @@ class MainWindow(QMainWindow):
                 self._set_busy(False)
                 self._whisper_idle.start(self.idle_unload_ms)
                 if cancelled:
-                    self.statusBar().showMessage("File transcription cancelled.", 5000)
+                    self.statusBar().showMessage(
+                        "File transcription cancelled." + (" The part already finished was added and saved."
+                                                          if self._file_result_received else ""), 8000)
                 elif self._file_failures:          # later files may have covered the message: all of them again
                     self.statusBar().showMessage("❌ " + " · ".join(self._file_failures), 15000)
         worker.deleteLater()

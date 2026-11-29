@@ -164,7 +164,7 @@ class FakeWorker:
     def __init__(self):
         self.slots = {}
         self.interrupted = False
-        for name in ("status", "progress", "result_ready", "error", "finished"):
+        for name in ("status", "progress", "result_ready", "error", "finished", "saved", "save_failed"):
             setattr(self, name, SimpleNamespace(connect=lambda slot, n=name: self.slots.setdefault(n, slot)))
 
     def start(self):
@@ -528,36 +528,88 @@ def test_each_recording_is_one_undo_step(window):
     assert window.text_edit.toPlainText() == "First."
 
 
-def test_every_file_transcript_is_saved_at_once(window, tmp_path):
-    window.transcribe_files(["C:/rec/Board meeting: May?.webm", "talk.mp3"])
-    window.made[0].finish("--- Board meeting: May?.webm (01:00:00) ---\n[00:00:00] Hello.")
-    window.made[1].finish("--- talk.mp3 (00:01:00) ---\n[00:00:00] Bye.")
-    saved = sorted((tmp_path / "transcripts").iterdir())
-    assert len(saved) == 2
-    names = [p.name for p in saved]
-    assert any(n.startswith("Board meeting_ May_ - transcript ") and n.endswith(".txt") for n in names)
-    assert "[00:00:00] Hello." in next(p for p in saved if p.name.startswith("Board")).read_text(encoding="utf-8")
+def test_the_window_hands_the_save_folder_to_the_worker(app, settings, tmp_path, monkeypatch):
+    from spette import workers
+    from spette.main_window import MainWindow
+    folders = []
+
+    def factory(path, *args, save_folder=None, **kwargs):
+        folders.append(save_folder)
+        return FakeWorker()
+    monkeypatch.setattr(workers, "FileTranscriptionWorker", factory)
+    window = MainWindow(settings)
+    window.transcribe_files(["a.mp3"])
+    window._file_worker.finish("--- a.mp3 (00:00:05) ---\n[00:00:00] A.")
+    settings.stt.save_transcripts = False
+    window.transcribe_files(["b.mp3"])
+    assert folders == [str(tmp_path / "transcripts"), None]
 
 
-def test_saving_never_overwrites_and_can_be_switched_off(tmp_path, window):
+def test_the_worker_saves_every_transcript_before_handing_it_over(app, tmp_path, fake_whisper):
+    from spette.workers import FileTranscriptionWorker
+    source = make_media(tmp_path / "Board meeting.wav")
+    worker = FileTranscriptionWorker(str(source), "en-US", save_folder=str(tmp_path / "out"))
+    order, saved = [], []
+    worker.saved.connect(lambda path: (order.append("saved"), saved.append(path)))
+    worker.result_ready.connect(lambda text: order.append("text"))
+    worker.run()
+    assert order == ["saved", "text"]                          # on disk first, whatever happens to the window
+    path = Path(saved[0])
+    assert path.parent == tmp_path / "out" and path.name.startswith("Board meeting - transcript ")
+    assert "[00:00:00] Good morning." in path.read_text(encoding="utf-8")
+
+
+def test_saving_never_overwrites(tmp_path):
     from datetime import datetime
     now = datetime(2026, 11, 29, 16, 5)
     first = transcript.save("one", "a.mp3", tmp_path / "out", now)
     second = transcript.save("two", "a.mp3", tmp_path / "out", now)
     assert (first.name, second.name) == ("a - transcript 2026-11-29 16-05.txt", "a - transcript 2026-11-29 16-05 (2).txt")
     assert first.read_text(encoding="utf-8") == "one\n"
-    window.settings.stt.save_transcripts = False
-    window.transcribe_files(["x.mp3"])
-    window.made[0].finish("--- x.mp3 (00:00:05) ---\n[00:00:00] X.")
-    assert not (tmp_path / "transcripts").exists()
+    odd = transcript.save("x", "C:/rec/Board meeting: May?.webm", tmp_path / "out", now)
+    assert odd.name == "Board meeting_ May_ - transcript 2026-11-29 16-05.txt"
 
 
-def test_a_failed_save_keeps_the_text_and_says_so(window, monkeypatch):
+def test_a_failed_save_keeps_the_text_and_says_so(app, settings, tmp_path, fake_whisper, monkeypatch):
+    from spette.main_window import MainWindow
+    from spette.workers import FileTranscriptionWorker
+    window = MainWindow(settings)
     monkeypatch.setattr(transcript, "save", lambda *a: (_ for _ in ()).throw(PermissionError(13, "denied")))
-    window.transcribe_files(["x.mp3"])
-    window.made[0].finish("--- x.mp3 (00:00:05) ---\n[00:00:00] Kept.")
-    assert "Kept." in window.text_edit.toPlainText()
+    worker = FileTranscriptionWorker(str(make_media(tmp_path / "x.wav")), "en-US", save_folder=str(tmp_path))
+    failed, texts = [], []
+    worker.save_failed.connect(failed.append)
+    worker.result_ready.connect(texts.append)
+    worker.run()
+    assert failed == ["PermissionError"] and texts and "Good morning." in texts[0]   # the text still arrives
+    window._on_file_save_failed("PermissionError")
     assert "could not be saved" in window.statusBar().currentMessage()
+
+
+def test_a_cancelled_or_failed_job_keeps_the_pieces_already_done(app, tmp_path, monkeypatch):
+    from spette.workers import FileTranscriptionWorker
+    path = make_gapped_wav(tmp_path / "long.wav", 7.0, gaps=[(1.45, 1.75), (3.2, 3.5), (5.1, 5.4)])
+    real = local_stt.iter_file_chunks
+    monkeypatch.setattr(local_stt, "iter_file_chunks", lambda p, **kw: real(p, chunk_seconds=2, **kw))
+    monkeypatch.setattr(local_stt, "resolve_plan", lambda model, device: local_stt.Plan("small", "cpu", "int8"))
+    for failure, word in ((local_stt.TranscriptionCancelled(), "cancelled"), (RuntimeError("disk gone"), "error")):
+        calls = []
+
+        def transcribe(samples, plan, **kwargs):
+            calls.append(1)
+            if len(calls) == 3:                                    # the third piece: cancelled, or an error
+                raise failure
+            return [Segment(0.1, 0.5, f"Piece {len(calls)}.")], plan
+        monkeypatch.setattr(local_stt, "transcribe_file", transcribe)
+        worker = FileTranscriptionWorker(str(path), "en-US", save_folder=str(tmp_path / word))
+        texts, saved = [], []
+        worker.result_ready.connect(texts.append)
+        worker.saved.connect(saved.append)
+        worker.run()
+        heading, *lines = texts[0].splitlines()
+        assert word in heading and "the rest is not transcribed" in heading
+        assert [line.split("] ")[1] for line in lines] == ["Piece 1.", "Piece 2."]   # the finished pieces
+        assert len(saved) == 1 and Path(saved[0]).read_text(encoding="utf-8").startswith(heading)
+        assert transcript.holds_transcript(texts[0])                # still protected in the window
 
 
 def test_the_folder_button_opens_the_transcripts_folder(window, tmp_path, monkeypatch):
@@ -600,13 +652,12 @@ def test_a_line_never_breaks_inside_a_word():
     assert not any(line.split("] ", 1)[1].startswith("continuation") for line in text.splitlines())
 
 
-def test_a_sentence_end_before_a_lowercase_word_breaks_a_long_line_but_not_a_date():
-    long_start = [(f" word{i}", i * 0.3, i * 0.3 + 0.2) for i in range(14)] + [(" publicly.", 4.2, 4.6)]
-    rest = [(" and", 4.7, 4.8), (" the", 4.9, 5.0), (" people.", 5.1, 5.5)]
-    lines = transcript.format_transcript([words_segment(*(long_start + rest))], timestamps=True).splitlines()
-    assert lines[0].endswith("publicly.") and lines[1].split("] ")[1] == "and the people."
-    short = [(" Yes.", 0.0, 0.3), (" and", 0.4, 0.5), (" no.", 0.6, 0.8)]          # a short line: stays together
-    assert transcript.format_transcript([words_segment(*short)], timestamps=True) == "[00:00:00] Yes. and no."
+def test_a_full_stop_before_a_lowercase_word_is_not_a_line_break():
+    # found in a real Hungarian recording: Whisper put a full stop inside the sentence "a válasza arra, hogy"
+    start = [(f" szó{i}", i * 0.3, i * 0.3 + 0.2) for i in range(14)] + [(" válasza.", 4.2, 4.6)]
+    rest = [(" arra,", 4.7, 4.9), (" hogy", 5.0, 5.2), (" jön.", 5.3, 5.6)]
+    lines = transcript.format_transcript([words_segment(*(start + rest))], timestamps=True).splitlines()
+    assert len(lines) == 1 and "válasza. arra, hogy jön." in lines[0]
     date = [(f" word{i}", i * 0.3, i * 0.3 + 0.2) for i in range(16)] + [(" 2024.", 5.0, 5.4), (" november", 5.5, 5.9)]
     assert "2024. november" in transcript.format_transcript([words_segment(*date)], timestamps=True)
 
@@ -670,3 +721,25 @@ def test_selecting_everything_never_lets_a_recording_replace_a_transcript(window
     front_recording(window, "oops")
     text = window.text_edit.toPlainText()
     assert text.startswith("--- meeting.webm (00:01:00) ---\n[00:00:05] Hours of work.") and text.endswith("oops\n")
+
+
+# --- languages: sentence rules ---------------------------------------------------------------------------------
+def test_sentences_in_other_languages_and_abbreviations():
+    def lines(*words):
+        return [line.split("] ", 1)[1] for line in
+                transcript.format_transcript([words_segment(*words)], timestamps=True).splitlines()]
+    assert lines((" Hola.", 0, .4), (" ¿Qué", .5, .8), (" tal?", .9, 1.2)) == ["Hola.", "¿Qué tal?"]
+    assert lines((" Das", 0, .3), (" ist", .4, .6), (" z.", .7, .8), (" B.", .9, 1.0), (" ein", 1.1, 1.2),
+                 (" Haus.", 1.3, 1.6)) == ["Das ist z. B. ein Haus."]
+    assert lines((" We", 0, .3), (" met", .4, .6), (" Dr.", .7, .9), (" Smith.", 1.0, 1.3), (" No.", 1.4, 1.6),
+                 (" Really?", 1.7, 2.0)) == ["We met Dr. Smith.", "No.", "Really?"]
+    assert lines((" Ld.", 0, .2), (" a", .3, .4), (" 2.", .5, .6), (" fejezetet.", .7, 1.0)) == ["Ld. a 2. fejezetet."]
+
+
+def test_japanese_and_chinese_get_one_line_per_sentence():
+    text = "今日は会議です。明日も会議があります。"
+    ja = words_segment(*[(c, i * 0.3, i * 0.3 + 0.2) for i, c in enumerate(text * 3)])
+    lines = transcript.format_transcript([ja], timestamps=True).splitlines()
+    assert len(lines) == 6 and lines[0] == "[00:00:00] 今日は会議です。"
+    long = words_segment(*[(c, i * 0.2, i * 0.2 + 0.1) for i, c in enumerate("会" * 400)])   # no sentence end
+    assert all(len(l) <= transcript.LONGEST_CHARS + 11 for l in transcript.format_transcript([long], True).splitlines())

@@ -137,15 +137,19 @@ class TranscriptionWorker(QThread):
 
 class FileTranscriptionWorker(QThread):
     """Transcribe an audio or video file with local Whisper (Google takes at most a minute, so files never go
-    there). Emits the finished text, a readable error, or nothing when cancelled."""
+    there). Emits the finished text, or a readable error. The transcript is also saved to ``save_folder`` here, off
+    the window's thread (a slow or unreachable folder cannot freeze the window). When the job is cancelled or
+    fails, the whole 15-minute pieces already transcribed are kept and saved too, marked as incomplete."""
 
     status = pyqtSignal(str)
     progress = pyqtSignal(int)          # 0..100
     result_ready = pyqtSignal(str)
     error = pyqtSignal(str)
+    saved = pyqtSignal(str)             # the file the transcript was saved to
+    save_failed = pyqtSignal(str)       # why it could not be saved (the text is still delivered)
 
     def __init__(self, path: str, language: Optional[str], whisper_model: str = "small", whisper_device: str = "auto",
-                 timestamps: bool = True, parent=None):
+                 timestamps: bool = True, parent=None, save_folder: Optional[str] = None):
         # language None: Whisper detects it from the first 30 seconds of speech
         super().__init__(parent)
         self.path = path
@@ -153,11 +157,13 @@ class FileTranscriptionWorker(QThread):
         self.whisper_model = whisper_model
         self.whisper_device = whisper_device
         self.timestamps = timestamps
+        self.save_folder = save_folder
         self.logger = get_logger('file_transcription_worker')
 
     def run(self):
         from spette import local_stt, transcript
         name = os.path.basename(self.path)
+        segments, done = [], 0.0            # what is transcribed so far, and up to where in the file
         try:
             self.status.emit(f"Reading the sound of {name}...")
             report = {}
@@ -166,13 +172,14 @@ class FileTranscriptionWorker(QThread):
             self.logger.info(f"File transcription started: {os.path.splitext(name)[1]} file, {total:.0f} s, "
                              f"plan={plan.model}/{plan.device}/{plan.compute_type}")
             started = time.monotonic()
-            language, segments, duration, used = self.language, [], 0.0, plan
+            language, duration, used = self.language, 0.0, plan
             # piece by piece: memory stays that of one piece (about 15 minutes) however long the file is
             for start, samples in local_stt.iter_file_chunks(self.path, should_stop=self.isInterruptionRequested,
                                                              report=report):
                 length = len(samples) / local_stt.WHISPER_RATE
                 duration = start + length
                 if length < 0.3:
+                    done = duration
                     continue
                 where = f" at {transcript.timestamp(start)} of {transcript.timestamp(total)}" if total > \
                     local_stt.CHUNK_SECONDS else f" ({transcript.timestamp(total or length)})"
@@ -187,13 +194,14 @@ class FileTranscriptionWorker(QThread):
                 segments += [local_stt.Segment(p.start + start, p.end + start, p.text,
                                                tuple((w, a + start, b + start) for w, a, b in p.words))
                              for p in pieces]
+                done = duration                     # this piece is complete
                 del samples                         # the next piece is decoded only after this one is gone
             if duration < 0.5:
                 raise _UserMessage(f"{name} has no sound to transcribe.")
             elapsed = time.monotonic() - started
             self.logger.info(f"File transcription finished in {elapsed:.0f} s on {used.device}")
             if self.isInterruptionRequested():
-                return
+                raise local_stt.TranscriptionCancelled()
             text = transcript.format_transcript(segments, self.timestamps)
             if not text:
                 raise _UserMessage(f"No speech was found in {name}.")
@@ -202,11 +210,13 @@ class FileTranscriptionWorker(QThread):
             self.status.emit(f"Transcribed {name} on the {'GPU' if used.device == 'cuda' else 'CPU'} "
                              f"in {transcript.timestamp(elapsed)}."
                              + (" The end of the file is damaged and could not be read." if cut else ""))
-            self.result_ready.emit(transcript.heading(self.path, duration, cut) + "\n" + text)
+            self._deliver(transcript.heading(self.path, duration, cut) + "\n" + text)
         except local_stt.TranscriptionCancelled:
             self.logger.info("File transcription cancelled")
+            self._deliver_partial(segments, done, "cancelled")
         except local_stt.AudioFileError as e:
             self.error.emit(f"{name}: {e}")
+            self._deliver_partial(segments, done, "stopped")
         except _UserMessage as e:
             self.error.emit(str(e))
         except Exception as e:
@@ -216,6 +226,27 @@ class FileTranscriptionWorker(QThread):
             self.logger.error(f"File transcription failed: {type(e).__name__}\n{where}")
             reason = str(e)[:240] if isinstance(e, RuntimeError) else describe_error(e)
             self.error.emit(f"{name}: transcription failed: {reason}")
+            self._deliver_partial(segments, done, "stopped by an error")
+
+    def _deliver(self, text: str) -> None:
+        """Save the transcript first (it then survives whatever happens to the window), then hand it over."""
+        from spette import transcript
+        if self.save_folder:
+            try:
+                path = transcript.save(text, self.path, self.save_folder)
+                self.saved.emit(str(path))
+            except OSError as e:
+                self.logger.warning(f"A transcript could not be saved: {type(e).__name__}")
+                self.save_failed.emit(type(e).__name__)
+        self.result_ready.emit(text)
+
+    def _deliver_partial(self, segments, done: float, why: str) -> None:
+        """The whole pieces finished before a cancel or an error are not thrown away: kept, marked, saved."""
+        from spette import transcript
+        text = transcript.format_transcript(segments, self.timestamps) if segments else ""
+        if text:
+            note = f"{why} at {transcript.timestamp(done)}, the rest is not transcribed"
+            self._deliver(transcript.heading(self.path, done, note=note) + "\n" + text)
 
     def _progress(self, position: float, total: float) -> None:
         if total > 0:
