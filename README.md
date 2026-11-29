@@ -3,9 +3,20 @@
 A small speech-to-text program for Windows and Linux. One window with a text box and four buttons:
 
 - **Record**: start recording; press again to stop and turn the speech into text. The text is added at the end of the box. The **recording shortcut** (F9 by default) does the same from any program.
+- **Transcribe file**: turns the speech of audio and video files into text, also by dropping files onto the window (see below).
 - **Clear text**: removes all text. **Ctrl+Z** brings it back.
 - **Copy to clipboard**: copies the selected text, or all text when nothing is selected (**Ctrl+Shift+C**).
 - **Settings**: voice recognition, window and shortcut.
+
+## Audio and video files
+
+**📂 Transcribe file...** (also in the tray menu), or drop files onto the window. Several files are done one after another; a progress bar shows how far it is, and the Record button becomes **Cancel** meanwhile (the recording shortcut does not cancel a file).
+
+- Formats: MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, AIFF, and the sound of MP4, WEBM, MKV, MOV, AVI, WMV and other videos. Jitsi recordings work: saved in the browser they are WEBM, from a Jitsi server MP4.
+- Files are always transcribed locally with Whisper (Google accepts at most a minute), in the language chosen in Settings, with the model and compute device of local recognition. Nothing is sent anywhere.
+- The text is added to the box under a line with the file's name and length. With **timestamps** (Settings, on by default) every line starts with its time, such as `[00:01:15]`; without them the text comes in paragraphs, a new one after a pause.
+- Speakers are not told apart.
+- A long recording takes a while on the CPU, more with a bigger model; an NVIDIA graphics card is much faster.
 
 ## Settings
 

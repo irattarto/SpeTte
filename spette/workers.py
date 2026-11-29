@@ -1,5 +1,6 @@
 """Background threads: transcription, model download and the one-time GPU library download."""
 
+import os
 import time
 
 from typing import Iterable, List
@@ -125,6 +126,68 @@ class TranscriptionWorker(QThread):
             return " ".join(seg.text for seg in segments).strip()
         except RuntimeError as e:
             raise _UserMessage(str(e))
+
+
+class FileTranscriptionWorker(QThread):
+    """Transcribe an audio or video file with local Whisper (Google takes at most a minute, so files never go
+    there). Emits the finished text, a readable error, or nothing when cancelled."""
+
+    status = pyqtSignal(str)
+    progress = pyqtSignal(int)          # 0..100
+    result_ready = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, path: str, language: str, whisper_model: str = "small", whisper_device: str = "auto",
+                 timestamps: bool = True, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.language = language
+        self.whisper_model = whisper_model
+        self.whisper_device = whisper_device
+        self.timestamps = timestamps
+        self.logger = get_logger('file_transcription_worker')
+
+    def run(self):
+        from spette import local_stt, transcript
+        name = os.path.basename(self.path)
+        try:
+            self.status.emit(f"Reading the sound of {name}...")
+            samples = local_stt.decode_file(self.path, should_stop=self.isInterruptionRequested)
+            duration = len(samples) / local_stt.WHISPER_RATE
+            if duration < 0.5:
+                raise _UserMessage(f"{name} has no sound to transcribe.")
+            plan = local_stt.resolve_plan(self.whisper_model, self.whisper_device)
+            self.status.emit(f"Transcribing {name} ({transcript.timestamp(duration)}) locally with "
+                             f"{plan.describe()}...")
+            self.logger.info(f"File transcription started: {os.path.splitext(name)[1]} file, {duration:.0f} s, "
+                             f"plan={plan.model}/{plan.device}/{plan.compute_type}")
+            started = time.monotonic()
+            segments, used = local_stt.transcribe_file(
+                samples, plan, language=self.language, status=self.status.emit,
+                progress=lambda share: self.progress.emit(int(share * 100)),
+                should_stop=self.isInterruptionRequested)
+            elapsed = time.monotonic() - started
+            self.logger.info(f"File transcription finished in {elapsed:.0f} s on {used.device}")
+            if self.isInterruptionRequested():
+                return
+            text = transcript.format_transcript(segments, self.timestamps)
+            if not text:
+                raise _UserMessage(f"No speech was found in {name}.")
+            self.progress.emit(100)
+            self.status.emit(f"Transcribed {name} on the {'GPU' if used.device == 'cuda' else 'CPU'} "
+                             f"in {transcript.timestamp(elapsed)}.")
+            self.result_ready.emit(transcript.heading(self.path, duration) + "\n" + text)
+        except local_stt.TranscriptionCancelled:
+            self.logger.info("File transcription cancelled")
+        except local_stt.AudioFileError as e:
+            self.error.emit(f"{name}: {e}")
+        except _UserMessage as e:
+            self.error.emit(str(e))
+        except RuntimeError as e:
+            self.error.emit(str(e))
+        except Exception as e:
+            self.logger.error(f"File transcription failed: {e}", exc_info=True)
+            self.error.emit(f"Transcription of {name} failed: {describe_error(e)}")
 
 
 class CudaDownloadWorker(QThread):

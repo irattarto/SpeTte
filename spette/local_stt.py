@@ -289,26 +289,59 @@ def is_probably_noise(segment) -> bool:
     return float(getattr(segment, 'no_speech_prob', 0.0) or 0.0) > NO_SPEECH_LIMIT
 
 
-def _decode_audio_compat(path: str):
-    """Decode to 16 kHz mono float32 without faster-whisper's decoder.
+class AudioFileError(Exception):
+    """A file that cannot be transcribed; the text can be shown to the user as is."""
 
-    faster-whisper 1.2.x calls av.open(..., metadata_errors=...), which PyAV 19+ rejects with a TypeError.
+
+def decode_file(path, should_stop: Optional[Callable[[], bool]] = None,
+                progress: Optional[Callable[[float], None]] = None):
+    """The sound of an audio or video file as 16 kHz mono float32 (what Whisper takes).
+
+    Anything FFmpeg (bundled with PyAV) reads works: MP3, WAV, M4A, OGG, Opus, FLAC, and the sound of MP4, MKV,
+    MOV, AVI and WEBM videos (Jitsi saves WEBM and MP4). Only the sound is decoded, never the picture. Raises
+    AudioFileError with a readable reason, or TranscriptionCancelled.
     """
     import av
     import numpy as np
     from av.audio.resampler import AudioResampler
-    resampler = AudioResampler(format='s16', layout='mono', rate=16000)
+    try:
+        container = av.open(str(path))
+    except FileNotFoundError:
+        raise AudioFileError("The file was not found.")
+    except (av.error.FFmpegError, OSError, ValueError) as e:
+        logger.warning(f"Cannot open a {Path(str(path)).suffix} file: {type(e).__name__}")   # no path in the log
+        raise AudioFileError("SpeTte cannot read this file: it is not audio or video, or it is damaged.")
     chunks = []
-    with av.open(str(path)) as container:
-        stream = next(s for s in container.streams if s.type == 'audio')
-        for frame in container.decode(stream):
-            for out in resampler.resample(frame):
-                chunks.append(out.to_ndarray().reshape(-1))
+    with container:
+        if not container.streams.audio:
+            raise AudioFileError("The file has no sound track.")
+        stream = container.streams.audio[0]
+        stream.thread_type = 'AUTO'
+        total = float(container.duration or 0) / av.time_base if container.duration else 0.0
+        resampler = AudioResampler(format='s16', layout='mono', rate=WHISPER_RATE)
+        try:
+            for frame in container.decode(stream):
+                if should_stop and should_stop():
+                    raise TranscriptionCancelled()
+                for out in resampler.resample(frame):
+                    chunks.append(out.to_ndarray().reshape(-1))
+                if progress and total and frame.time is not None:
+                    progress(min(float(frame.time) / total, 1.0))
+        except av.error.FFmpegError as e:            # a damaged end: keep what was read so far
+            logger.warning(f"Decoding stopped early: {type(e).__name__}")
+            if not chunks:
+                raise AudioFileError("SpeTte cannot read the sound of this file: it seems to be damaged.")
         for out in resampler.resample(None):
             chunks.append(out.to_ndarray().reshape(-1))
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
+def _decode_audio_compat(path: str):
+    """Decode without faster-whisper's decoder: faster-whisper 1.2.x calls av.open(..., metadata_errors=...),
+    which PyAV 19+ rejects with a TypeError."""
+    return decode_file(path)
 
 
 def pcm16_to_whisper(pcm: bytes, rate: int):

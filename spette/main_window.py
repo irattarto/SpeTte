@@ -6,11 +6,11 @@ from typing import Optional
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (
-    QApplication, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSystemTrayIcon,
-    QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from spette import resources
+from spette import resources, transcript
 from spette.audio_recording import AudioRecordingThread, microphone_support_status
 from spette.hotkeys import GlobalHotkey, MODE_PUSH, backend_status, combo_to_text, parse_combo
 from spette.logger import get_logger
@@ -20,6 +20,8 @@ from spette.workers import stop_workers
 
 RECORD_TEXT = "🎤 Record"
 STOP_TEXT = "🔴 Stop"
+CANCEL_FILE_TEXT = "✖ Cancel"
+FILE_TEXT = "📂 Transcribe file..."
 
 
 class MainWindow(QMainWindow):
@@ -31,6 +33,9 @@ class MainWindow(QMainWindow):
         self._busy = False                      # transcribing or downloading
         self._recording_thread: Optional[AudioRecordingThread] = None
         self._transcription_worker = None
+        self._file_worker = None                # an audio or video file being transcribed
+        self._file_queue = []                   # further dropped or chosen files, done one after another
+        self._file_failures = []                # why files of the current batch could not be transcribed
         self._cuda_worker = None
         self._gpu_download_failed = False
         self._quitting = False
@@ -92,6 +97,12 @@ class MainWindow(QMainWindow):
         self.record_button.clicked.connect(self.toggle_recording)
         row.addWidget(self.record_button)
 
+        self.file_button = QPushButton(FILE_TEXT)
+        self.file_button.setToolTip("Turn the speech of audio or video files into text (MP3, WAV, M4A, OGG, MP4, "
+                                    "WEBM such as Jitsi recordings, MKV...). You can also drop files onto the window.")
+        self.file_button.clicked.connect(self.choose_files)
+        row.addWidget(self.file_button)
+
         self.clear_button = QPushButton("Clear text")
         self.clear_button.setToolTip("Remove all text (Ctrl+Z brings it back)")
         self.clear_button.clicked.connect(self.clear_text)
@@ -113,6 +124,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.text_edit, 1)
         self.setCentralWidget(central)
 
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setMaximumWidth(160)
+        self.progress_bar.setVisible(False)
+        self.statusBar().addPermanentWidget(self.progress_bar)
+
+        # files dropped anywhere on the window are transcribed; the text box would otherwise insert their paths
+        self.setAcceptDrops(True)
+        self.text_edit.viewport().installEventFilter(self)
+
         QShortcut(QKeySequence("Ctrl+Shift+C"), self, activated=self.copy_text)
 
     # -------------------------------------------------------- tray and state
@@ -123,11 +144,14 @@ class MainWindow(QMainWindow):
         self.tray_show_action.triggered.connect(self.toggle_window)
         self.tray_record_action = QAction("Start recording", self)
         self.tray_record_action.triggered.connect(self.toggle_recording)
+        self.tray_file_action = QAction("Transcribe file...", self)
+        self.tray_file_action.triggered.connect(self.choose_files)
         self.tray_settings_action = QAction("Settings...", self)
         self.tray_settings_action.triggered.connect(lambda: self.open_settings())
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(self.quit_app)
-        for action in (self.tray_show_action, self.tray_record_action, self.tray_settings_action):
+        for action in (self.tray_show_action, self.tray_record_action, self.tray_file_action,
+                       self.tray_settings_action):
             menu.addAction(action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -165,6 +189,10 @@ class MainWindow(QMainWindow):
         self.tray_record_action.setText("Stop recording" if self._recording else "Start recording")
         self.tray_record_action.setEnabled((self._recording or not self._busy) and not self._settings_open)
         self.tray_settings_action.setEnabled(not self._settings_open)
+        self.tray_file_action.setEnabled(not self._settings_open and not self._recording)
+        if self._file_worker is not None:
+            self.tray_record_action.setText("Cancel the file")
+            self.tray_record_action.setEnabled(True)
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -190,6 +218,9 @@ class MainWindow(QMainWindow):
             self._blink.stop()
         self._show_icons()
         self.tray.setToolTip(tip)
+        # more files can be queued while files are transcribed, but not during a recording or its transcription
+        self.file_button.setEnabled(not self._recording and not self._settings_open
+                                    and (not self._busy or self._file_worker is not None))
 
     def _show_icons(self):
         """The tray and window icons for the current state."""
@@ -266,6 +297,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"The shortcut {text} is not active. {message}", 10000)
 
     def _on_hotkey(self, action: str):
+        if self._file_worker is not None:        # never cancel hours of file work by a dictation key
+            if action != "stop":
+                self.statusBar().showMessage("A file is being transcribed. Recording works again when it is done "
+                                             "(or press Cancel).", 5000)
+            return
         if action == "toggle":
             self.toggle_recording()
         elif action == "start":
@@ -334,6 +370,7 @@ class MainWindow(QMainWindow):
         self.restore_window()
         self.hotkey.stop()                       # no recording while the keys are being chosen
         self._settings_open = True
+        self._refresh_state()
         try:
             dialog = SettingsDialog(self.settings, self)
             if tab is not None:
@@ -341,11 +378,15 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             self._settings_open = False
+            self._refresh_state()
         if not self._quitting:                   # Quit from the tray while the dialog was open: stay stopped
             self.apply_settings()
 
     # -------------------------------------------------------- recording
     def toggle_recording(self):
+        if self._file_worker is not None:        # the Record button is the Cancel button during a file job
+            self.cancel_files()
+            return
         if self._busy or self._settings_open:    # no recording while the settings are half changed
             return
         if self._recording:
@@ -484,6 +525,137 @@ class MainWindow(QMainWindow):
             self._whisper_idle.start(self.idle_unload_ms)
         worker.deleteLater()
 
+    # ------------------------------------------------- audio and video files
+    def choose_files(self):
+        """Pick one or more audio or video files and transcribe them one after another."""
+        if not self._can_take_files():
+            return
+        self.restore_window()
+        paths, _ = QFileDialog.getOpenFileNames(self, "Transcribe audio or video files",
+                                                self.settings.last_folder(), transcript.file_filter())
+        if paths:
+            import os
+            self.settings.set_last_folder(os.path.dirname(paths[0]))
+            self.transcribe_files(paths)
+
+    def _can_take_files(self) -> bool:
+        if self._settings_open:
+            return False
+        if self._recording or (self._busy and self._file_worker is None):
+            self.statusBar().showMessage("Finish the current recording first.", 3000)
+            return False
+        return True
+
+    def transcribe_files(self, paths):
+        """Queue files; the first starts at once when nothing else runs."""
+        if not paths or not self._can_take_files():
+            return
+        self._file_queue.extend(str(p) for p in paths)
+        if self._file_worker is None:
+            self._file_failures = []
+            self._next_file()
+        else:
+            self.statusBar().showMessage(f"{len(paths)} more file(s) queued; they follow the current one.", 4000)
+
+    def _next_file(self):
+        from spette.workers import FileTranscriptionWorker
+        path = self._file_queue.pop(0)
+        stt = self.settings.stt
+        self._whisper_idle.stop()                # the model is in use: do not unload it meanwhile
+        worker = FileTranscriptionWorker(path, stt.language, stt.whisper_model, stt.whisper_device,
+                                         stt.file_timestamps)
+        worker.status.connect(self._on_file_status)
+        worker.progress.connect(self.progress_bar.setValue)
+        worker.result_ready.connect(self._on_file_ready)
+        worker.error.connect(self._on_file_error)
+        worker.finished.connect(lambda w=worker: self._on_file_finished(w))
+        self._file_worker = worker
+        self._set_busy(True)
+        self.record_button.setText(CANCEL_FILE_TEXT)
+        self.record_button.setEnabled(True)
+        self.record_button.setToolTip("Stop transcribing the file (and the queued ones)")
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        worker.start()
+
+    def _on_file_status(self, message: str):
+        waiting = len(self._file_queue)
+        self.statusBar().showMessage(message + (f" ({waiting} more waiting)" if waiting else ""))
+
+    def cancel_files(self):
+        worker = self._file_worker
+        if worker is None:
+            return
+        answer = QMessageBox.question(self, "Cancel the transcription?",
+                                      "Stop transcribing the file" + (" and the queued ones" if self._file_queue
+                                                                      else "") + "? Its text so far is not kept.")
+        if answer != QMessageBox.StandardButton.Yes or self._file_worker is not worker:
+            return
+        self._file_queue.clear()
+        worker.requestInterruption()
+        self.record_button.setEnabled(False)
+        self.record_button.setText("⏳ Cancelling...")
+        self.statusBar().showMessage("Cancelling...")
+
+    def _on_file_ready(self, text: str):
+        self.append_text(text)
+        self._flash_done(False)
+        if not self.isVisible() and self._tray_available:
+            self.tray.showMessage(APP_NAME, "A file's transcript was added. Open SpeTte to see it.",
+                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+
+    def _on_file_error(self, message: str):
+        self._file_failures.append(message)
+        self.statusBar().showMessage(f"❌ {message}", 10000)
+
+    def _on_file_finished(self, worker):
+        if self._file_worker is worker:
+            self._file_worker = None
+            cancelled = worker.isInterruptionRequested()
+            if self._file_queue and not cancelled and not self._quitting:
+                self._next_file()
+            else:
+                self.progress_bar.setVisible(False)
+                self.record_button.setToolTip("Start recording; press again to stop and turn the speech into text")
+                self._set_busy(False)
+                self._whisper_idle.start(self.idle_unload_ms)
+                if cancelled:
+                    self.statusBar().showMessage("File transcription cancelled.", 5000)
+                elif self._file_failures:          # later files may have covered the message: all of them again
+                    self.statusBar().showMessage("❌ " + " · ".join(self._file_failures), 15000)
+        worker.deleteLater()
+
+    @staticmethod
+    def _media_paths(mime) -> list:
+        if mime is None or not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile() and transcript.is_media_file(u.toLocalFile())]
+
+    def _handle_drag(self, event) -> bool:
+        """Drag and drop of audio or video files; True when the event was about such files."""
+        paths = self._media_paths(event.mimeData())
+        if not paths:
+            return False
+        event.acceptProposedAction()
+        if event.type() == QEvent.Type.Drop:
+            self.transcribe_files(paths)
+        return True
+
+    def eventFilter(self, obj, event):
+        if (obj is self.text_edit.viewport()
+                and event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop)
+                and self._handle_drag(event)):
+            return True
+        return super().eventFilter(obj, event)
+
+    def dragEnterEvent(self, event):
+        if not self._handle_drag(event):
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if not self._handle_drag(event):
+            super().dropEvent(event)
+
     # ------------------------------------------------------ GPU libraries
     def _offer_gpu_libraries(self, audio_data) -> bool:
         """Offer (once) the one-time NVIDIA library download. True when a download was started."""
@@ -540,7 +712,9 @@ class MainWindow(QMainWindow):
             self._recording = False
             if self._recording_thread:
                 self._recording_thread.stop_recording()
-        stop_workers([self._recording_thread, self._transcription_worker, self._cuda_worker], 2000)
+        self._file_queue.clear()
+        stop_workers([self._recording_thread, self._transcription_worker, self._file_worker, self._cuda_worker],
+                     2000)
         self.settings.set_geometry(self.saveGeometry())
         super().closeEvent(event)
         QApplication.quit()

@@ -36,6 +36,7 @@ class SttSettings:
     hotkey_mode: str = MODE_TOGGLE      # toggle: press to start/stop; push: hold to record
     background_replace: bool = True     # recorded while SpeTte is in the background: replace the old text
     background_copy: bool = True        # recorded while SpeTte is in the background: copy the result to the clipboard
+    file_timestamps: bool = True        # transcribed files: "[00:01:15] text" lines instead of plain paragraphs
 
     def recording_limit(self) -> int:
         """Seconds after which a recording stops by itself (Google cannot take more than a minute)."""
@@ -87,6 +88,7 @@ class Settings:
         s.hotkey = combo_to_setting(parse_combo(str(q.value("hotkey", DEFAULT_COMBO))))
         s.background_replace = _flag(q.value("background_replace", "true"), True)
         s.background_copy = _flag(q.value("background_copy", "true"), True)
+        s.file_timestamps = _flag(q.value("file_timestamps", "true"), True)
         mode = str(q.value("hotkey_mode", MODE_TOGGLE))
         s.hotkey_mode = mode if mode in MODES else MODE_TOGGLE
 
@@ -107,7 +109,16 @@ class Settings:
         q.setValue("hotkey_mode", s.hotkey_mode)
         q.setValue("background_replace", s.background_replace)
         q.setValue("background_copy", s.background_copy)
+        q.setValue("file_timestamps", s.file_timestamps)
         q.sync()
+
+    def last_folder(self) -> str:
+        """Where the last audio or video file was opened from."""
+        return str(self._q.value("files/last_folder", "") or "")
+
+    def set_last_folder(self, folder: str) -> None:
+        self._q.setValue("files/last_folder", folder)
+        self._q.sync()
 
     def geometry(self):
         return self._q.value("window/geometry", None)

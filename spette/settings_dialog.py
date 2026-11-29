@@ -167,6 +167,18 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.note)
         self._setup_google_box(layout)
 
+        # --- audio and video files (always local Whisper)
+        files_box = QGroupBox("Audio and video files")
+        files_layout = QVBoxLayout(files_box)
+        self.file_timestamps_check = QCheckBox("Start each line with its time, e.g. [00:01:15] (otherwise plain "
+                                               "paragraphs)")
+        files_layout.addWidget(self.file_timestamps_check)
+        files_note = QLabel("Files are always transcribed on this computer with Whisper (Google accepts at most a "
+                            "minute), in the language above, with the model and compute device chosen for local "
+                            "recognition. Use 📂 Transcribe file or drop files onto the window.")
+        files_note.setWordWrap(True)
+        files_layout.addWidget(files_note)
+        layout.addWidget(files_box)
 
         # --- window and tray
         tray_box = QGroupBox("Window and tray")
@@ -248,6 +260,7 @@ class SettingsDialog(QDialog):
         self.close_check.setChecked(s.close_to_tray)
         self.replace_check.setChecked(s.background_replace)
         self.copy_check.setChecked(s.background_copy)
+        self.file_timestamps_check.setChecked(s.file_timestamps)
         self.hotkey_check.setChecked(s.hotkey_enabled)
         self.hotkey_edit.set_combo(parse_combo(s.hotkey))
         self.hotkey_mode_combo.setCurrentIndex(max(0, self.hotkey_mode_combo.findData(s.hotkey_mode)))
@@ -351,6 +364,7 @@ class SettingsDialog(QDialog):
         s.close_to_tray = self.close_check.isChecked()
         s.background_replace = self.replace_check.isChecked()
         s.background_copy = self.copy_check.isChecked()
+        s.file_timestamps = self.file_timestamps_check.isChecked()
         s.hotkey_enabled = self.hotkey_check.isChecked()
         s.hotkey = combo_to_setting(self.hotkey_edit.combo)
         s.hotkey_mode = self.hotkey_mode_combo.currentData()
